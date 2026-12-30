@@ -174,6 +174,16 @@ function runForm(core, bench) {
     ${text('EXEC_TIMEOUT', 'Timeout (s)')}${text('BQEK_BRANCH', 'BQEK branch')}${text('BQEK_EXTRA_OPTION', 'Extra compiler options')}${text('HWDB', 'HWDB')}${text('COMMENT', 'Comment')}
     <p id="run-result" role="status">${why || (D.dry_run ? DRY_RUN : '')}</p>
     <div class="actions"><button type="button" class="button" data-close>Cancel</button><button class="button" id="confirm"${why ? ' disabled' : ''}>Confirm</button></div></form>`;
+  // The comment describes the run and follows the platform fields, until it is typed over.
+  const els = $('#run-form').elements;
+  let typed = false;
+  const describe = () => {
+    if (typed) return;
+    const on = [['QEMU', 'sysqemu'], ['FPGA', 'FPGA'], ['BIGSKY', 'BigSky']].filter(([k]) => els[k]?.value === 'true').map(([, name]) => name);
+    els.COMMENT.value = `${coreName(core)} / ${benchName(bench)} / ${short(picked())}: ${on.join(' -> ') || 'build only'}`;
+  };
+  describe();
+  $('#run-form').addEventListener('input', e => { if (e.target.name === 'COMMENT') typed = true; else describe(); });
   $('#run-form').addEventListener('submit', async e => {
     e.preventDefault();
     if (why) return;

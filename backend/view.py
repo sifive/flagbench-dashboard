@@ -111,8 +111,8 @@ def build_view(tree, runs, builds, launches, folder_of):
                              'state': jenkins_state(build), 'core': p.get('PRESET') or '',
                              'bench': p.get('BENCHMARK') or '', 'user': build['user'],
                              'toolchain': toolchain_of(p, cores),
-                             'comment': ('sync only' if p.get('SYNC_ONLY') else 'dry run' if p.get('DRY_RUN_PIPELINE')
-                                         else p.get('COMMENT') or ''), 'top': build['url'], 'nfs': '', 'imported': ''})
+                             'comment': ('sync only' if p.get('SYNC_ONLY')
+                                         else ': '.join(filter(None, ('dry run' if p.get('DRY_RUN_PIPELINE') else '', p.get('COMMENT'))))), 'top': build['url'], 'nfs': '', 'imported': ''})
     for launch in launches:
         if not launch.get('build') and not launch.get('cancelled'):
             run_list.append({'id': 'queued', 'sort': launch['time'],
