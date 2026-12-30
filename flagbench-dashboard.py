@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """FlagBench dashboard server. See README.md."""
 import argparse
-import secrets
 import threading
 from pathlib import Path
 
@@ -30,12 +29,10 @@ def main():
     p.add_argument('--publish', metavar='DIR', type=Path,
                    help='after each sync, write a read-only copy of the page and data here')
     p.add_argument('--no-jenkins', action='store_true', help='read NFS only')
-    p.add_argument('--allow-launch', action='store_true', help='let the page start Jenkins builds with your token')
+    p.add_argument('--dry-run', action='store_true',
+                   help='start every run with DRY_RUN_PIPELINE=true: the pipeline is exercised, nothing is built')
     p.add_argument('--once', action='store_true', help='sync once, print problems and exit')
     args = p.parse_args()
-    if args.allow_launch and args.no_jenkins:
-        p.error('--allow-launch needs Jenkins')
-
     store = Store(args.state_dir / 'flagbench.db')
     jenkins = None if args.no_jenkins else Jenkins(args.job)
     syncer = Syncer(store, jenkins, args.nfs_root, args.job, args.web_root, ROOT / 'imports.json')
@@ -43,8 +40,7 @@ def main():
         load_tree = lambda: presets.from_dir(args.presets_dir)
     else:
         load_tree = presets.Repo(args.state_dir / 'ham-ci', args.ham_ci_url, args.ham_ci_branch).load
-    key = secrets.token_urlsafe(12) if args.allow_launch else ''
-    app = App(ROOT, args.data_dir, store, syncer, load_tree, key, args.publish, args.max_age)
+    app = App(ROOT, args.data_dir, store, syncer, load_tree, args.publish, args.max_age, args.dry_run)
     if args.once:
         app.sync_once()
         print('\n'.join(app.problems) or 'synced without problems')
@@ -52,8 +48,8 @@ def main():
     server = serve(app, args.host, args.port)
     threading.Thread(target=app.loop, daemon=True).start()
     print(f'FlagBench on http://{args.host}:{args.port}/', flush=True)
-    if key:
-        print(f'Launch key (the page asks for it): {key}', flush=True)
+    if args.dry_run:
+        print('Dry run: every run is started with DRY_RUN_PIPELINE=true', flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

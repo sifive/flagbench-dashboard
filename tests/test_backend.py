@@ -14,8 +14,8 @@ from backend.sync import Syncer
 TREE = presets.tree({
     'default': {'BQEK_TARGET_CPU': 'cheetah', 'HWDB': 'd', 'QEMU': True, 'FPGA': False, 'BIGSKY': False,
                 'BENCHMARK': ['spec2026/intrate', 'geekbench5']},
-    'Lion-R2': {'BQEK_TARGET_CPU': 'lion', 'HWDB': 'l'}, 'Cheetah-R1': {'HWDB': ''}, 'Cheetah-R2': {},
-    'Old_preset': {}})
+    'Lion-R2': {'BQEK_TARGET_CPU': 'lion', 'HWDB': 'l', 'FPGA': True}, 'Cheetah-R1': {'HWDB': '', 'BIGSKY': True},
+    'Cheetah-R2': {}, 'Lion_spec26int_sysfpga': {}})
 
 
 def write(path, text=''):
@@ -96,10 +96,31 @@ class Launch(unittest.TestCase):
 
     def test_refused_combinations(self):
         for preset, fields in (('Cheetah-R2', {'FPGA': 'true'}), ('Lion-R2', {'BIGSKY': 'true'}),
-                               ('Old_preset', {}), ('Lion-R2', {'QEMU': 'false'}),
+                               ('Lion_spec26int_sysfpga', {}), ('Cheetah-R2', {'QEMU': 'false'}),
                                ('Lion-R2', {'PIPELINE_BRANCH': 'x'})):
             with self.assertRaises(ValueError):
                 launch.requests(TREE, preset, ['geekbench5'], fields)
+
+
+class Tree(unittest.TestCase):
+    def test_nodes_come_from_the_presets(self):
+        tree = presets.tree({
+            'default': {'BQEK_TARGET_TOOLCHAIN': ['clang-rv64', 'gcc-rv64'], 'BENCHMARK': ['geekbench5']},
+            'Cheetah-R1': {'BIGSKY': True}, 'Cheetah-R2': {},
+            'Lion-R2': {'FPGA': True}, 'Bigsky_spec26int_usrddp': {}})
+        nodes = view.launch_tree(tree)
+        self.assertEqual([(n['core'], n['toolchains'], n['platforms']) for n in nodes],
+                         [('Cheetah-R1', [], ['sysqemu', 'bigsky']),
+                          ('Cheetah-R2', ['clang-rv64', 'gcc-rv64'], ['sysqemu']),
+                          ('Lion-R2', [], ['sysqemu', 'fpga'])])
+        self.assertEqual(nodes[2]['defaults']['BQEK_TARGET_TOOLCHAIN'], 'clang-rv64')
+
+    def test_popup_values_cannot_carry_shell_characters(self):
+        for name, value in (('HWDB', "https://artifactory.internal.sifive.com/a'; id; '"),
+                            ('BQEK_BRANCH', 'x y'), ('BQEK_EXTRA_OPTION', '$(id)'),
+                            ('BQEK_TARGET_OPTION_PRESET', 'custom')):
+            with self.assertRaises(ValueError):
+                launch.requests(TREE, 'Lion-R2', ['geekbench5'], {name: value})
 
 
 class FakeJenkins:
@@ -119,7 +140,7 @@ class Publish(unittest.TestCase):
             write(d / 'app/data/flagbench-2026-01-01_000000.json', {})
             store = Store(d / 'db')
             syncer = Syncer(store, None, d, 'x/Regression', 'https://web', d / 'none.json')
-            app = App(d / 'app', d / 'app/data', store, syncer, lambda: TREE, 'secret')
+            app = App(d / 'app', d / 'app/data', store, syncer, lambda: TREE)
             app.tree = TREE
             publish.publish(app, d / 'web')
             got = sorted(str(p.relative_to(d / 'web')) for p in (d / 'web').rglob('*') if p.is_file())
@@ -127,17 +148,16 @@ class Publish(unittest.TestCase):
                                    'favicon_io/a.png', 'index.html', 'style.css'])
             current = json.loads((d / 'web/api/current').read_text())
             self.assertEqual((current['static'], current['launch']), (True, False))
-            self.assertNotIn('secret', (d / 'web/api/current').read_text())
 
 
 class Server(unittest.TestCase):
-    def test_launch_needs_the_key_and_files_stay_inside_the_app(self):
+    def test_launch_and_files_stay_inside_the_app(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             jenkins = FakeJenkins()
             store = Store(d / 'db')
             syncer = Syncer(store, jenkins, d, 'x/Regression', 'https://web', d / 'none.json')
-            app = App(d, d / 'data', store, syncer, lambda: TREE, 'secret')
+            app = App(d, d / 'data', store, syncer, lambda: TREE)
             app.tree = TREE
             server = serve(app, '127.0.0.1', 0)
             self.addCleanup(server.server_close)
@@ -156,11 +176,13 @@ class Server(unittest.TestCase):
             body = {'preset': 'Lion-R2', 'benchmarks': ['geekbench5'], 'fields': {}}
             mine = {'X-Flagbench': '1'}
             self.assertEqual(status('/api/launch', body), 403)
-            self.assertEqual(status('/api/launch', body, **mine, **{'X-Flagbench-Key': 'wrong'}), 403)
             self.assertEqual(jenkins.sent, [])
-            self.assertEqual(status('/api/launch', body, **mine, **{'X-Flagbench-Key': 'secret'}), 200)
+            self.assertEqual(status('/api/launch', body, **mine), 200)
             self.assertEqual(jenkins.sent, [{'PRESET': 'Lion-R2', 'BENCHMARK': 'geekbench5'}])
-            self.assertEqual([r['state'] for r in app.current()['runs']], ['running'])
+            app.dry_run = True
+            self.assertEqual(status('/api/launch', body, **mine), 200)
+            self.assertEqual(jenkins.sent[-1]['DRY_RUN_PIPELINE'], 'true')
+            self.assertEqual([r['state'] for r in app.current()['runs']], ['running', 'running'])
             app.busy, app.synced_at = False, 0
             app.wake.clear()
             self.assertEqual(status('/api/current'), 200)

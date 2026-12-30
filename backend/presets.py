@@ -1,10 +1,13 @@
-"""Cores and benchmarks, read from the flagbench preset files in ham-ci. Nothing is hardcoded here."""
+"""Cores and benchmarks, read from the flagbench preset files in ham-ci. Format: presets/README.md there."""
 import json
 import os
 import subprocess
 from pathlib import Path
 
 PRESET_DIR = 'config/jenkins-sw/benchmark/flagbench/presets'
+# Preset files that are not cores. Every other file except default.json is one.
+IGNORE = ('Bigsky_spec26int_usrddp', 'Lion_spec26int_sysfpga',
+          'Savanna-SN2.0_sysqemu_SPEC26int_stress-test-profiles')
 
 
 def tree(files):
@@ -12,8 +15,9 @@ def tree(files):
     default = files['default']
     first = {k: (v[0] if isinstance(v, list) and v else v) for k, v in default.items()}
     cores = {name: {**first, **settings} for name, settings in sorted(files.items())
-             if name != 'default' and '_' not in name}
-    return {'cores': cores, 'benchmarks': list(default['BENCHMARK'])}
+             if name != 'default' and name not in IGNORE}
+    choices = {k: v for k, v in default.items() if isinstance(v, list)}
+    return {'cores': cores, 'benchmarks': list(default['BENCHMARK']), 'choices': choices}
 
 
 def from_dir(path):

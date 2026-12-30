@@ -45,7 +45,8 @@ async function load(force) {
   if (name) data = await getJSON('data/' + encodeURIComponent(name));
   else {
     const old = !current?.synced_at || Date.now() / 1000 - current.synced_at > MAX_AGE;
-    if (force || !current || current.syncing || (old && Date.now() - fetched > 5 * 60e3)) {
+    // A copy saved by an older version has no tree: fetch rather than wait for it to age.
+    if (force || !current || !current.tree || current.syncing || (old && Date.now() - fetched > 5 * 60e3)) {
       $('#refresh').classList.add('busy');
       try { await fetchCurrent(); offline = false; } catch (e) { if (!current) throw e; offline = true; }
     }
@@ -134,32 +135,85 @@ function runsTable() {
   if (!rows.length) return '<p class="sub">No runs to show.</p>';
   return `<table class="list"><thead><tr><th>Status</th><th>Run</th><th>Date</th><th>Core</th><th>Benchmark</th><th>By</th><th>Note</th><th></th></tr></thead><tbody>${rows.map(r => `<tr><td>${tag({state: r.state})}</td><td>${esc(r.id)}</td><td>${when(r.sort)}</td><td>${esc(r.core)}</td><td>${esc(r.bench)}</td><td>${esc(r.user)}</td><td>${esc(r.imported ? 'from ' + r.imported : r.comment)}</td><td>${link(r.top, 'Jenkins')} ${link(r.nfs, 'NFS')}</td></tr>`).join('')}</tbody></table>`;
 }
+const DRY_RUN = 'Dry run mode: the pipeline runs with DRY_RUN_PIPELINE=true and nothing is built.';
+const benchName = b => ({'spec2026/intrate': 'spec2026int', 'spec2026/fprate': 'spec2026fp'})[b] || b;
+const coreName = c => c.replace('-', ' ');
+const toolchain = {};  // core -> the toolchain picked with its side buttons
+const picked = n => n.toolchains.includes(toolchain[n.core]) ? toolchain[n.core] : n.defaults.BQEK_TARGET_TOOLCHAIN;
+function treeView() {
+  if (!D.tree?.length) return '<p class="sub">No presets to show. Press refresh on the live page.</p>';
+  return D.tree.map(n => `<div class="tree"><div class="root"><span class="node">${esc(coreName(n.core))}</span>${n.toolchains.length ? `<span class="side" role="group" aria-label="Toolchain">${n.toolchains.map(t => `<button class="button${t === picked(n) ? ' on' : ''}" aria-pressed="${t === picked(n)}" data-core="${esc(n.core)}" data-toolchain="${esc(t)}">${esc(t.split('-')[0])}</button>`).join('')}</span>` : ''}</div>
+    <ul>${n.benchmarks.map(b => `<li><button class="node button" data-core="${esc(n.core)}" data-run="${esc(b)}">${esc(benchName(b))}</button></li>`).join('')}</ul></div>`).join('');
+}
+function runForm(core, bench) {
+  const n = D.tree.find(x => x.core === core), live = !$('#snapshot').value;
+  // Each field starts at the preset's value; only what is changed is sent.
+  const initial = {...n.defaults, BQEK_TARGET_TOOLCHAIN: picked(n), DATASET: n.defaults.DATASET || '', COMMENT: ''};
+  const value = k => String(initial[k] ?? '');
+  const select = (k, label, options = ['true', 'false']) => `<label>${label}<select name="${k}">${options.map(o => `<option${o === value(k) ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select></label>`;
+  const text = (k, label) => `<label>${label}<input name="${k}" value="${esc(value(k))}" autocomplete="off"></label>`;
+  const why = !live ? 'This is a snapshot: switch "Showing" to Current to run.' : D.static ? 'This published page is read only. Run from the local dashboard.'
+    : !D.launch ? 'Launching is off: the dashboard was started without Jenkins.' : '';
+  $('#run').innerHTML = `<form id="run-form" class="params"><h2>${esc(coreName(core))} / ${esc(benchName(bench))}</h2>
+    ${select('BQEK_TARGET_TOOLCHAIN', 'Toolchain', n.choices.BQEK_TARGET_TOOLCHAIN)}
+    ${select('BQEK_TARGET_OPTION_PRESET', 'Option preset', n.choices.BQEK_TARGET_OPTION_PRESET)}
+    ${text('BQEK_CUSTOM_TARGET_OPTION', 'Custom option')}${text('STRESS_TEST_PROFILE_ID', 'Profiles (all, or 1,4,9)')}
+    ${bench.startsWith('spec') ? select('DATASET', 'Dataset', n.choices.DATASET) : ''}
+    ${select('QEMU', 'sysqemu')}${n.platforms.includes('bigsky') ? select('BIGSKY', 'BigSky') : ''}${n.platforms.includes('fpga') ? select('FPGA', 'FPGA') + select('FPGA_PARALLEL_TESTS', 'FPGA tests in parallel') : ''}
+    ${text('EXEC_TIMEOUT', 'Timeout (s)')}${text('BQEK_BRANCH', 'BQEK branch')}${text('BQEK_EXTRA_OPTION', 'Extra compiler options')}${text('HWDB', 'HWDB')}${text('COMMENT', 'Comment')}
+    <p id="run-result" role="status">${why || (D.dry_run ? DRY_RUN : '')}</p>
+    <div class="actions"><button type="button" class="button" data-close>Cancel</button><button class="button" id="confirm"${why ? ' disabled' : ''}>Confirm</button></div></form>`;
+  $('#run-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    if (why) return;
+    const form = new FormData(e.target), button = $('#confirm');
+    const fields = Object.fromEntries([...form].filter(([k, v]) => v !== value(k)));
+    // The side button pre-fills the toolchain, so compare that one with the preset rather than with the field's start value.
+    if (form.get('BQEK_TARGET_TOOLCHAIN') !== n.defaults.BQEK_TARGET_TOOLCHAIN) fields.BQEK_TARGET_TOOLCHAIN = form.get('BQEK_TARGET_TOOLCHAIN');
+    button.disabled = true;
+    try {
+      await post('api/launch', {preset: core, benchmarks: [bench], fields});
+      $('#run-result').textContent = `Queued on Regression${D.dry_run ? ' as a dry run' : ''}. It shows under Runs.`;
+      show(true);
+    } catch (err) {
+      $('#run-result').textContent = `Not launched: ${err.message}`;
+      button.disabled = false;
+    }
+  });
+  $('#run').showModal();
+}
 function draw() {
   if (!D) return;
-  const on = (id, v) => !$(id).value || $(id).value === v, tab = ['#failing', '#runs'].includes(location.hash) ? location.hash : '#overview';
+  const on = (id, v) => !$(id).value || $(id).value === v, tab = ['#failing', '#runs', '#tree'].includes(location.hash) ? location.hash : '#overview';
   const list = tests.filter(t => on('#hw', t.hw) && (!benchmark || t.bench === benchmark));
   $('#pie').innerHTML = pie(count(list));
   $('#hardware').innerHTML = hardware();
   $('#bench').innerHTML = ['', ...D.benchmarks].map(b => `<button data-bench="${esc(b)}" class="${b === benchmark ? 'on' : ''}" aria-pressed="${b === benchmark}">${esc(b || 'All')}</button>`).join('');
-  $('#clear').hidden = !(benchmark || $('#hw').value || $('#status').value);
+  $('#clear').hidden = tab === '#tree' || !(benchmark || $('#hw').value || $('#status').value);
+  $('#bench').hidden = $('#hw').hidden = $('#status').hidden = tab === '#tree';  // the tree is not filtered
   $('#failing-count').textContent = `(${list.filter(failing).length})`;
-  $('#title').textContent = {'#failing': 'Not passing', '#runs': 'Runs', '#overview': 'Overview'}[tab];
+  $('#title').textContent = {'#failing': 'Not passing', '#runs': 'Runs', '#tree': 'Tree', '#overview': 'Overview'}[tab];
   const live = !$('#snapshot').value;
   $('#save').hidden = !live || !!D.static;
   $('#launch-open').hidden = !(live && D.launch);
   $('#problems').textContent = live ? (D.problems || []).join(' · ') : '';
   document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.hash === tab));
-  $('#view').innerHTML = tab === '#failing' ? failingTable(list.filter(t => on('#status', t.state))) : tab === '#runs' ? runsTable() : board(list);
+  $('#view').innerHTML = tab === '#failing' ? failingTable(list.filter(t => on('#status', t.state))) : tab === '#runs' ? runsTable() : tab === '#tree' ? treeView() : board(list);
 }
 
 ['#hw', '#status'].forEach(id => $(id).addEventListener('change', draw));
 $('#clear').addEventListener('click', () => { benchmark = $('#hw').value = $('#status').value = ''; draw(); });
 window.addEventListener('hashchange', draw);
 document.addEventListener('click', e => {
-  const el = e.target.closest('a,[data-k],[data-status],[data-hw],[data-bench]');
+  const el = e.target.closest('a,[data-k],[data-status],[data-hw],[data-bench],[data-core],[data-close]');
   if (!el && e.target === $('#details') && e.clientX < e.target.getBoundingClientRect().left) e.target.close();  // click beside the panel
   if (!el || el.matches('a')) return;
-  const {k, status, hw, bench} = el.dataset;
+  const {k, status, hw, bench, core, run} = el.dataset;
+  if (el.dataset.close !== undefined) return $('#run').close();
+  if (core) {
+    if (run) return runForm(core, run);
+    toolchain[core] = el.dataset.toolchain;
+  }
   if (k) return details(k);
   const toggle = (id, v) => { $(id).value = $(id).value === v ? '' : v; };  // a second click clears it
   if (status) { toggle('#status', status); if (status === 'passed' || status === 'notrun') location.hash = 'overview'; }
@@ -176,8 +230,8 @@ async function refresh() {
   if (current && !current.static) await post('api/sync', {}).catch(() => {});
   await show(true);
 }
-async function post(url, body, headers) {
-  const res = await fetch(url, {method: 'POST', headers: {'X-Flagbench': '1', ...headers}, body: JSON.stringify(body)});
+async function post(url, body) {
+  const res = await fetch(url, {method: 'POST', headers: {'X-Flagbench': '1'}, body: JSON.stringify(body)});
   const out = await res.json();
   if (!res.ok) throw new Error(out.error);
   return out;
@@ -190,15 +244,15 @@ function launchForm() {
     <fieldset><legend>Benchmarks (one run each)</legend>${D.benchmarks.map(b => `<label><input type="checkbox" name="bench" value="${esc(b)}"> ${esc(b)}</label>`).join('')}</fieldset>
     ${select('QEMU', 'sysqemu')}${select('FPGA', 'FPGA')}${select('BIGSKY', 'BigSky')}
     ${text('STRESS_TEST_PROFILE_ID', 'Profiles (all, or 1,4,9)')}${text('DATASET', 'Dataset')}${text('EXEC_TIMEOUT', 'Timeout (s)')}${text('COMMENT', 'Comment')}
-    <label>Launch key <input name="key" type="password" required></label><button class="button">Launch</button><p id="launched" role="status"></p></form>`;
+    <button class="button">Launch</button><p id="launched" role="status">${D.dry_run ? DRY_RUN : ''}</p></form>`;
   $('#launch').addEventListener('submit', async e => {
     e.preventDefault();
     const form = new FormData(e.target), button = e.target.querySelector('.button'), fields = Object.fromEntries(form);
-    delete fields.preset; delete fields.bench; delete fields.key;
+    delete fields.preset; delete fields.bench;
     button.disabled = true;
     try {
-      const out = await post('api/launch', {preset: form.get('preset'), benchmarks: form.getAll('bench'), fields}, {'X-Flagbench-Key': form.get('key')});
-      $('#launched').textContent = `Queued: ${out.launched.join(', ')}`;
+      const out = await post('api/launch', {preset: form.get('preset'), benchmarks: form.getAll('bench'), fields});
+      $('#launched').textContent = `Queued${D.dry_run ? ' as a dry run' : ''}: ${out.launched.join(', ')}`;
     } catch (err) {
       $('#launched').textContent = `Not launched: ${err.message}`;
       button.disabled = false;

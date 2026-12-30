@@ -5,13 +5,23 @@ from datetime import datetime
 PLATFORM_ORDER = ('sysqemu', 'fpga', 'bigsky')
 
 
-def core_platforms(name):
-    """Which platforms a core can be launched on."""
-    if name == 'Cheetah-R1':
-        return ['sysqemu', 'fpga', 'bigsky']
-    if name == 'Cheetah-R2':
-        return ['sysqemu']
-    return ['sysqemu', 'fpga']
+TOOLCHAIN_BUTTONS = ('Cheetah-R2',)  # Tree nodes with a button per toolchain
+
+
+def launch_tree(tree):
+    """What the Tree tab draws and pre-fills its popup with, all taken from the presets."""
+    choices = tree.get('choices')
+    if not choices:
+        return []  # presets cached by an older version: the next sync fills them in
+    return [{'core': name, 'toolchains': choices.get('BQEK_TARGET_TOOLCHAIN', []) if name in TOOLCHAIN_BUTTONS else [],
+             'benchmarks': list(tree['benchmarks']), 'platforms': core_platforms(settings),
+             'defaults': settings, 'choices': choices}
+            for name, settings in tree['cores'].items()]
+
+
+def core_platforms(settings):
+    """Where a core runs: always sysqemu, plus the hardware its preset file switches on."""
+    return ['sysqemu'] + [p for p, key in (('fpga', 'FPGA'), ('bigsky', 'BIGSKY')) if settings.get(key)]
 
 
 def find_core(run, build, cores):
@@ -53,7 +63,7 @@ def jenkins_state(build):
 
 def build_view(tree, runs, builds, launches, folder_of):
     cores = tree['cores']
-    platforms = {name: core_platforms(name) for name in cores}
+    platforms = {name: core_platforms(settings) for name, settings in cores.items()}
     benchmarks, options, compilers, attempts, run_list = list(tree['benchmarks']), set(), set(), {}, []
     for run in runs:
         stamp = datetime.fromtimestamp(run['mtime'])
@@ -102,13 +112,13 @@ def build_view(tree, runs, builds, launches, folder_of):
             run_list.append({'id': 'queued', 'sort': launch['time'],
                              'date': datetime.fromtimestamp(launch['time']).strftime('%Y-%m-%d %H:%M'),
                              'state': 'running', 'core': launch['params']['PRESET'],
-                             'bench': launch['params']['BENCHMARK'], 'user': '', 'comment': 'waiting in the queue',
+                             'bench': launch['params']['BENCHMARK'], 'user': '', 'comment': ('dry run, ' if launch['params'].get('DRY_RUN_PIPELINE') else '') + 'waiting in the queue',
                              'top': '', 'nfs': '', 'imported': ''})
     for tries in attempts.values():
         tries.sort(key=lambda a: a['sort'], reverse=True)
     hardware = [[n, n.replace('-', ' ')] for n in platforms]
     return {'schema': 2, 'generated_at': int(time.time()), 'generated': datetime.fromtimestamp(time.time()).strftime('%Y-%m-%d %H:%M'),
-            'hardware': hardware, 'platforms': platforms,
+            'hardware': hardware, 'platforms': platforms, 'tree': launch_tree(tree),
             'cores': list(cores), 'benchmarks': benchmarks,
             'options': sorted(options, key=option_order) or ['O3'], 'compilers': sorted(compilers) or ['clang'],
             'attempts': attempts, 'runs': sorted(run_list, key=lambda r: r['sort'], reverse=True)}

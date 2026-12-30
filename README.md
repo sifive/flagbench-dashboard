@@ -15,11 +15,18 @@ Run:
 ```bash
 PY=.venv/bin/python
 $PY flagbench-dashboard.py                  # http://127.0.0.1:8765/
-$PY flagbench-dashboard.py --allow-launch   # also lets the page start runs; prints a launch key
+$PY flagbench-dashboard.py --dry-run        # runs started from the page get DRY_RUN_PIPELINE=true
 $PY -m unittest discover -s tests -t .
 ```
 
 Without a `~/.pyjk/config.json`, the first start asks for your Jenkins username and API token.
+
+The Tree tab starts one benchmark on a core: click a node, adjust, confirm. Cheetah R2 has clang and gcc buttons.
+
+Presets follow `config/jenkins-sw/benchmark/flagbench/presets/README.md` in ham-ci. Each sync (refresh button,
+opening the page when the data is over an hour old, or hourly while publishing) fetches the branch again.
+Every preset file is a core except `default.json` and those in `IGNORE` in `backend/presets.py`.
+There is no login: anyone who can open the local server can start runs, under your Jenkins name.
 
 ## The web page
 
@@ -34,14 +41,14 @@ It updates hourly while this command runs (or each time it is re-run with `--onc
 Its refresh button can only re-read the published files; it cannot start a sync.
 Launching and "Save snapshot" work only on the local address.
 
-Jenkins login comes from pyjk (`~/.pyjk/config.json`) and stays on the server.
+Jenkins login comes from pyjk and stays on the server.
 
 - Status is kept and served from cache. The local server syncs when you press refresh, or when someone
   opens the page and the data is over an hour old. Times are shown in the viewer's time zone.
 - The page shows the current status. "Showing" switches to a saved snapshot in `data/`.
   One is saved a day after a clean sync, and "Save snapshot" adds one on demand.
 - Status is kept in `var/flagbench.db`, so it outlives Jenkins's 30 days. Do not delete it casually.
-- Cores and benchmarks come from the preset files on the `ham-ci` branch given by `--ham-ci-branch`.
+- Cores, their platforms and the benchmarks come from the preset files on the `--ham-ci-branch` branch.
 - `imports.json` lists runs made before `Regression`. They are read where they are, and still found
   after `tools/move-runs.py` moves them (a dry run unless `--apply`; needs `jenkins-sw` write access).
   Moving breaks their old NFS links and `RERUN_BUILD_ID` paths unless `--leave-links` is used.

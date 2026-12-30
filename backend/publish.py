@@ -26,7 +26,7 @@ def publish(app, target):
         if not (target / 'data' / name).exists():
             write(target / 'data' / name, (app.data_dir / name).read_bytes())
     current = app.current()
-    current.update(static=True, launch=False, syncing=False)
+    current.update(static=True, launch=False, dry_run=False, syncing=False)
     write(target / 'api' / 'snapshots', json.dumps(app.snapshot_list()).encode())
     write(target / 'api' / 'current', json.dumps(current).encode())
     for icon in (app.root / 'favicon_io').iterdir():

@@ -1,5 +1,4 @@
 """HTTP API and the static page."""
-import hmac
 import json
 import re
 import threading
@@ -18,9 +17,9 @@ SNAPSHOT = re.compile(r'flagbench-\d{4}-\d\d-\d\d_\d{6}\.json')
 
 
 class App:
-    def __init__(self, root, data_dir, store, syncer, load_tree, key, publish_dir=None, max_age=3600):
+    def __init__(self, root, data_dir, store, syncer, load_tree, publish_dir=None, max_age=3600, dry_run=False):
         self.root, self.data_dir = Path(root), Path(data_dir)
-        self.store, self.syncer, self.load_tree, self.key = store, syncer, load_tree, key
+        self.store, self.syncer, self.load_tree, self.dry_run = store, syncer, load_tree, dry_run
         self.tree = store.get('meta', 'tree') or {'cores': {}, 'benchmarks': []}
         self.problems = []
         self.publish_dir, self.max_age = publish_dir, max_age
@@ -59,7 +58,7 @@ class App:
 
     def loop(self):
         """Sync when asked. A published copy cannot ask, so with publishing also sync when it gets old."""
-        if self.publish_dir or self.stale():
+        if self.publish_dir or self.stale() or 'choices' not in self.tree:  # or cached by an older version
             self.request_sync()
         while True:
             timeout = max(1, self.synced_at + self.max_age - time.time()) if self.publish_dir else None
@@ -75,7 +74,8 @@ class App:
     def current(self):
         data = view.build_view(self.tree, self.store.all('run').values(), self.store.all('build').values(),
                                self.store.all('launch').values(), self.syncer._folder_of)
-        data.update(synced_at=self.synced_at, syncing=self.busy, problems=self.problems, launch=bool(self.key))
+        data.update(synced_at=self.synced_at, syncing=self.busy, problems=self.problems,
+                    launch=bool(self.syncer.jenkins), dry_run=self.dry_run)
         return data
 
     def snapshots(self):
@@ -99,8 +99,12 @@ class App:
 
     def do_launch(self, body):
         wanted = launch.requests(self.tree, body.get('preset'), body.get('benchmarks'), body.get('fields') or {})
+        if not self.syncer.jenkins:
+            raise ValueError('launching needs Jenkins')
         sent = []
         for params in wanted:
+            if self.dry_run:
+                params['DRY_RUN_PIPELINE'] = 'true'
             queue = self.syncer.jenkins.launch(params)
             self.store.put('launch', f'{time.time_ns()}', {'time': time.time(), 'params': params, 'queue': queue})
             sent.append(params['BENCHMARK'])
@@ -160,9 +164,6 @@ def serve(app, host, port):
                 if self.path == '/api/snapshot':
                     return self.reply(HTTPStatus.OK, {'name': app.save_snapshot()})
                 if self.path == '/api/launch':
-                    given = self.headers.get('X-Flagbench-Key', '').encode()
-                    if not app.key or not hmac.compare_digest(given, app.key.encode()):
-                        return self.reply(HTTPStatus.FORBIDDEN, {'error': 'wrong launch key, or launching is off'})
                     return self.reply(HTTPStatus.OK, {'launched': app.do_launch(body)})
                 self.reply(HTTPStatus.NOT_FOUND, {'error': 'not found'})
             except (ValueError, AttributeError, TypeError) as e:
