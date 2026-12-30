@@ -21,7 +21,8 @@ $PY -m unittest discover -s tests -t .
 
 Without a `~/.pyjk/config.json`, the first start asks for your Jenkins username and API token.
 
-The Tree tab starts one benchmark on a core: click a node, adjust, confirm. Cheetah R2 has clang and gcc buttons.
+The Tree tab: pick clang or gcc at the top, click a benchmark under a core, adjust, confirm. Each node shows the
+status of its newest run with that toolchain. While a run is going, an open page syncs about once a minute.
 
 Presets follow `config/jenkins-sw/benchmark/flagbench/presets/README.md` in ham-ci. Each sync (refresh button,
 opening the page when the data is over an hour old, or hourly while publishing) fetches the branch again.

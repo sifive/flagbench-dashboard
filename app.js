@@ -23,6 +23,7 @@ async function getJSON(url) {
   return res.json();
 }
 const MAX_AGE = 3600;  // seconds; older data is fetched again
+const ACTIVE_AGE = 55;  // the same while a run is going, to follow its status
 const CACHE = 'flagbench:' + location.pathname;
 let current = null, fetched = 0, offline = false;  // current: last copy of the live status; fetched: when this page last asked
 try { current = JSON.parse(localStorage.getItem(CACHE)); } catch { /* no usable copy */ }
@@ -44,9 +45,10 @@ async function load(force) {
   let data;
   if (name) data = await getJSON('data/' + encodeURIComponent(name));
   else {
-    const old = !current?.synced_at || Date.now() / 1000 - current.synced_at > MAX_AGE;
+    const active = !current?.static && current?.runs?.some(r => r.state === 'running');
+    const old = !current?.synced_at || Date.now() / 1000 - current.synced_at > (active ? ACTIVE_AGE : MAX_AGE);
     // A copy saved by an older version has no tree: fetch rather than wait for it to age.
-    if (force || !current || !current.tree || current.syncing || (old && Date.now() - fetched > 5 * 60e3)) {
+    if (force || !current || !current.tree || current.syncing || (old && Date.now() - fetched > (active ? ACTIVE_AGE * 1000 : 5 * 60e3))) {
       $('#refresh').classList.add('busy');
       try { await fetchCurrent(); offline = false; } catch (e) { if (!current) throw e; offline = true; }
     }
@@ -138,24 +140,33 @@ function runsTable() {
 const DRY_RUN = 'Dry run mode: the pipeline runs with DRY_RUN_PIPELINE=true and nothing is built.';
 const benchName = b => ({'spec2026/intrate': 'spec2026int', 'spec2026/fprate': 'spec2026fp'})[b] || b;
 const coreName = c => c.replace('-', ' ');
-const toolchain = {};  // core -> the toolchain picked with its side buttons
-const picked = n => n.toolchains.includes(toolchain[n.core]) ? toolchain[n.core] : n.defaults.BQEK_TARGET_TOOLCHAIN;
+let toolchain = '';  // picked at the top of the tree; it applies to every core
+const picked = () => { const all = D.tree[0].choices.BQEK_TARGET_TOOLCHAIN; return all.includes(toolchain) ? toolchain : all[0]; };
+const short = t => t.split('-')[0];
+// The newest run of this core, benchmark and toolchain.
+function nodeStatus(core, bench) {
+  const has = (list, v) => String(list || '').split(', ').includes(v);
+  const r = (D.runs || []).find(x => has(x.core, core) && has(x.bench, bench) && has(x.toolchain, short(picked())));
+  if (!r) return `<span class="sub">${STATUS.notrun}</span>`;
+  const text = r.id === 'queued' ? '… Queued' : STATUS[r.state];
+  return `<span class="tag ${r.state}">${text}</span> <span class="sub">${r.comment.startsWith('dry run') ? 'dry run, ' : ''}${when(r.sort)}</span> ${link(r.top, 'Jenkins')}`;
+}
 function treeView() {
   if (!D.tree?.length) return '<p class="sub">No presets to show. Press refresh on the live page.</p>';
-  return D.tree.map(n => `<div class="tree"><div class="root"><span class="node">${esc(coreName(n.core))}</span>${n.toolchains.length ? `<span class="side" role="group" aria-label="Toolchain">${n.toolchains.map(t => `<button class="button${t === picked(n) ? ' on' : ''}" aria-pressed="${t === picked(n)}" data-core="${esc(n.core)}" data-toolchain="${esc(t)}">${esc(t.split('-')[0])}</button>`).join('')}</span>` : ''}</div>
-    <ul>${n.benchmarks.map(b => `<li><button class="node button" data-core="${esc(n.core)}" data-run="${esc(b)}">${esc(benchName(b))}</button></li>`).join('')}</ul></div>`).join('');
+  const pick = `<div class="side" role="group" aria-label="Toolchain">Toolchain ${D.tree[0].choices.BQEK_TARGET_TOOLCHAIN.map(t => `<button class="button${t === picked() ? ' on' : ''}" aria-pressed="${t === picked()}" data-toolchain="${esc(t)}">${esc(short(t))}</button>`).join('')}</div>`;
+  return pick + D.tree.map(n => `<div class="tree"><span class="node root">${esc(coreName(n.core))}</span>
+    <ul>${n.benchmarks.map(b => `<li><button class="node button" data-core="${esc(n.core)}" data-run="${esc(b)}">${esc(benchName(b))}</button> ${nodeStatus(n.core, b)}</li>`).join('')}</ul></div>`).join('');
 }
 function runForm(core, bench) {
   const n = D.tree.find(x => x.core === core), live = !$('#snapshot').value;
   // Each field starts at the preset's value; only what is changed is sent.
-  const initial = {...n.defaults, BQEK_TARGET_TOOLCHAIN: picked(n), DATASET: n.defaults.DATASET || '', COMMENT: ''};
+  const initial = {...n.defaults, BQEK_TARGET_TOOLCHAIN: picked(), DATASET: n.defaults.DATASET || '', COMMENT: ''};
   const value = k => String(initial[k] ?? '');
   const select = (k, label, options = ['true', 'false']) => `<label>${label}<select name="${k}">${options.map(o => `<option${o === value(k) ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select></label>`;
   const text = (k, label) => `<label>${label}<input name="${k}" value="${esc(value(k))}" autocomplete="off"></label>`;
   const why = !live ? 'This is a snapshot: switch "Showing" to Current to run.' : D.static ? 'This published page is read only. Run from the local dashboard.'
     : !D.launch ? 'Launching is off: the dashboard was started without Jenkins.' : '';
-  $('#run').innerHTML = `<form id="run-form" class="params"><h2>${esc(coreName(core))} / ${esc(benchName(bench))}</h2>
-    ${select('BQEK_TARGET_TOOLCHAIN', 'Toolchain', n.choices.BQEK_TARGET_TOOLCHAIN)}
+  $('#run').innerHTML = `<form id="run-form" class="params"><h2>${esc(coreName(core))} / ${esc(benchName(bench))} / ${esc(short(picked()))}</h2>
     ${select('BQEK_TARGET_OPTION_PRESET', 'Option preset', n.choices.BQEK_TARGET_OPTION_PRESET)}
     ${text('BQEK_CUSTOM_TARGET_OPTION', 'Custom option')}${text('STRESS_TEST_PROFILE_ID', 'Profiles (all, or 1,4,9)')}
     ${bench.startsWith('spec') ? select('DATASET', 'Dataset', n.choices.DATASET) : ''}
@@ -168,8 +179,7 @@ function runForm(core, bench) {
     if (why) return;
     const form = new FormData(e.target), button = $('#confirm');
     const fields = Object.fromEntries([...form].filter(([k, v]) => v !== value(k)));
-    // The side button pre-fills the toolchain, so compare that one with the preset rather than with the field's start value.
-    if (form.get('BQEK_TARGET_TOOLCHAIN') !== n.defaults.BQEK_TARGET_TOOLCHAIN) fields.BQEK_TARGET_TOOLCHAIN = form.get('BQEK_TARGET_TOOLCHAIN');
+    if (picked() !== n.defaults.BQEK_TARGET_TOOLCHAIN) fields.BQEK_TARGET_TOOLCHAIN = picked();
     button.disabled = true;
     try {
       await post('api/launch', {preset: core, benchmarks: [bench], fields});
@@ -205,15 +215,13 @@ function draw() {
 $('#clear').addEventListener('click', () => { benchmark = $('#hw').value = $('#status').value = ''; draw(); });
 window.addEventListener('hashchange', draw);
 document.addEventListener('click', e => {
-  const el = e.target.closest('a,[data-k],[data-status],[data-hw],[data-bench],[data-core],[data-close]');
+  const el = e.target.closest('a,[data-k],[data-status],[data-hw],[data-bench],[data-core],[data-toolchain],[data-close]');
   if (!el && e.target === $('#details') && e.clientX < e.target.getBoundingClientRect().left) e.target.close();  // click beside the panel
   if (!el || el.matches('a')) return;
   const {k, status, hw, bench, core, run} = el.dataset;
   if (el.dataset.close !== undefined) return $('#run').close();
-  if (core) {
-    if (run) return runForm(core, run);
-    toolchain[core] = el.dataset.toolchain;
-  }
+  if (run) return runForm(core, run);
+  if (el.dataset.toolchain) toolchain = el.dataset.toolchain;
   if (k) return details(k);
   const toggle = (id, v) => { $(id).value = $(id).value === v ? '' : v; };  // a second click clears it
   if (status) { toggle('#status', status); if (status === 'passed' || status === 'notrun') location.hash = 'overview'; }

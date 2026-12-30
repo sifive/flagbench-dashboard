@@ -16,6 +16,9 @@ ICON = re.compile(r'/favicon_io/([\w.-]+\.(png|ico|webmanifest))')
 SNAPSHOT = re.compile(r'flagbench-\d{4}-\d\d-\d\d_\d{6}\.json')
 
 
+ACTIVE_AGE = 60  # seconds
+
+
 class App:
     def __init__(self, root, data_dir, store, syncer, load_tree, publish_dir=None, max_age=3600, dry_run=False):
         self.root, self.data_dir = Path(root), Path(data_dir)
@@ -50,7 +53,9 @@ class App:
                     self.problems.append(f'Publish: {e}')
 
     def stale(self):
-        return time.time() - self.synced_at >= self.max_age
+        # While something is running or queued, look much more often so its status can be followed.
+        active = any(r['state'] == 'running' for r in self.current()['runs'])
+        return time.time() - self.synced_at >= (min(ACTIVE_AGE, self.max_age) if active else self.max_age)
 
     def request_sync(self):
         self.busy = True

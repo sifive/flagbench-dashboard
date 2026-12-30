@@ -109,11 +109,18 @@ class Tree(unittest.TestCase):
             'Cheetah-R1': {'BIGSKY': True}, 'Cheetah-R2': {},
             'Lion-R2': {'FPGA': True}, 'Bigsky_spec26int_usrddp': {}})
         nodes = view.launch_tree(tree)
-        self.assertEqual([(n['core'], n['toolchains'], n['platforms']) for n in nodes],
-                         [('Cheetah-R1', [], ['sysqemu', 'bigsky']),
-                          ('Cheetah-R2', ['clang-rv64', 'gcc-rv64'], ['sysqemu']),
-                          ('Lion-R2', [], ['sysqemu', 'fpga'])])
+        self.assertEqual([(n['core'], n['platforms']) for n in nodes],
+                         [('Cheetah-R1', ['sysqemu', 'bigsky']), ('Cheetah-R2', ['sysqemu']),
+                          ('Lion-R2', ['sysqemu', 'fpga'])])
         self.assertEqual(nodes[2]['defaults']['BQEK_TARGET_TOOLCHAIN'], 'clang-rv64')
+
+    def test_a_dry_run_can_be_followed_by_toolchain(self):
+        params = {'PRESET': 'Lion-R2', 'BENCHMARK': 'geekbench5', 'DRY_RUN_PIPELINE': True,
+                  'BQEK_TARGET_TOOLCHAIN': 'gcc-rv64'}
+        build = {'number': 1, 'params': params, 'timestamp': 1, 'url': 'https://j/1/', 'user': '',
+                 'building': True, 'result': None}
+        row = view.build_view(TREE, [], [build], [], lambda b, names: '')['runs'][0]
+        self.assertEqual((row['state'], row['toolchain']), ('running', 'gcc'))
 
     def test_popup_values_cannot_carry_shell_characters(self):
         for name, value in (('HWDB', "https://artifactory.internal.sifive.com/a'; id; '"),

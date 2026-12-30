@@ -5,16 +5,12 @@ from datetime import datetime
 PLATFORM_ORDER = ('sysqemu', 'fpga', 'bigsky')
 
 
-TOOLCHAIN_BUTTONS = ('Cheetah-R2',)  # Tree nodes with a button per toolchain
-
-
 def launch_tree(tree):
     """What the Tree tab draws and pre-fills its popup with, all taken from the presets."""
     choices = tree.get('choices')
     if not choices:
         return []  # presets cached by an older version: the next sync fills them in
-    return [{'core': name, 'toolchains': choices.get('BQEK_TARGET_TOOLCHAIN', []) if name in TOOLCHAIN_BUTTONS else [],
-             'benchmarks': list(tree['benchmarks']), 'platforms': core_platforms(settings),
+    return [{'core': name, 'benchmarks': list(tree['benchmarks']), 'platforms': core_platforms(settings),
              'defaults': settings, 'choices': choices}
             for name, settings in tree['cores'].items()]
 
@@ -54,11 +50,19 @@ def run_state(run):
 
 
 def jenkins_state(build):
-    if build['params'].get('SYNC_ONLY') or build['params'].get('DRY_RUN_PIPELINE'):
+    if build['params'].get('SYNC_ONLY'):
         return 'notrun'  # nothing was built or tested
     if build['building']:
         return 'running'
     return {'SUCCESS': 'passed', 'UNSTABLE': 'partial', 'FAILURE': 'failed'}.get(build['result'], 'error')
+
+
+def toolchain_of(params, cores):
+    """clang or gcc for a run known only by its parameters; a field left alone means the preset's value."""
+    name = params.get('BQEK_TARGET_TOOLCHAIN') or ''
+    if not name.endswith('-rv64'):
+        name = (cores.get(params.get('PRESET')) or {}).get('BQEK_TARGET_TOOLCHAIN') or ''
+    return name.split('-')[0]
 
 
 def build_view(tree, runs, builds, launches, folder_of):
@@ -92,6 +96,7 @@ def build_view(tree, runs, builds, launches, folder_of):
         run_list.append({'id': run['id'], 'sort': run['mtime'], 'date': stamp.strftime('%Y-%m-%d %H:%M'),
                          'state': run_state(run), 'core': ', '.join(sorted(hw_seen)),
                          'bench': ', '.join(sorted({b['bench'] for b in run['builds']})), 'user': '',
+                         'toolchain': ', '.join(sorted({b['compiler'] for b in run['builds']})),
                          'comment': '', 'top': run['top'], 'nfs': run['web'], 'imported': run['imported']})
     by_id = {r['id']: r for r in run_list}
     for build in sorted(builds, key=lambda b: b['number']):
@@ -105,6 +110,7 @@ def build_view(tree, runs, builds, launches, folder_of):
                              'date': datetime.fromtimestamp(build['timestamp']).strftime('%Y-%m-%d %H:%M'),
                              'state': jenkins_state(build), 'core': p.get('PRESET') or '',
                              'bench': p.get('BENCHMARK') or '', 'user': build['user'],
+                             'toolchain': toolchain_of(p, cores),
                              'comment': ('sync only' if p.get('SYNC_ONLY') else 'dry run' if p.get('DRY_RUN_PIPELINE')
                                          else p.get('COMMENT') or ''), 'top': build['url'], 'nfs': '', 'imported': ''})
     for launch in launches:
@@ -112,7 +118,8 @@ def build_view(tree, runs, builds, launches, folder_of):
             run_list.append({'id': 'queued', 'sort': launch['time'],
                              'date': datetime.fromtimestamp(launch['time']).strftime('%Y-%m-%d %H:%M'),
                              'state': 'running', 'core': launch['params']['PRESET'],
-                             'bench': launch['params']['BENCHMARK'], 'user': '', 'comment': ('dry run, ' if launch['params'].get('DRY_RUN_PIPELINE') else '') + 'waiting in the queue',
+                             'bench': launch['params']['BENCHMARK'], 'user': '',
+                             'toolchain': toolchain_of(launch['params'], cores), 'comment': ('dry run, ' if launch['params'].get('DRY_RUN_PIPELINE') else '') + 'waiting in the queue',
                              'top': '', 'nfs': '', 'imported': ''})
     for tries in attempts.values():
         tries.sort(key=lambda a: a['sort'], reverse=True)
