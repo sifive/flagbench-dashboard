@@ -1,0 +1,22 @@
+{
+  "_comment": "Runs made before the Regression job, shown as its history. Read in place until moved (tools/move-runs.py).",
+  "runs": [
+    {"from": "Lion-spec2026int-sysqemu-fpga/2026-12-15_2", "core": "Lion-R2"},
+    {"from": "Lion-spec2026int-sysqemu-fpga/2026-12-15_3", "core": "Lion-R2"},
+    {"from": "Lion-spec2026int-sysqemu-fpga/2026-12-15_4", "core": "Lion-R2"},
+    {"from": "Lion-spec2026int-sysqemu-fpga/2026-12-15_5", "core": "Lion-R2"},
+    {"from": "Lion-spec2026int-sysqemu-fpga/2026-12-16_6", "core": "Lion-R2"},
+    {"from": "Lion-spec2026int-sysqemu-fpga/2026-12-16_9", "core": "Lion-R2"},
+    {"from": "Lion-spec2026int-sysqemu-fpga/2026-12-16_10", "core": "Lion-R2"},
+    {"from": "doog/2026-12-06_14", "core": "Lion-R2"},
+    {"from": "doog/2026-12-06_15", "core": "Lion-R2"},
+    {"from": "doog/2026-12-07_16", "core": "Lion-R2"},
+    {"from": "doog/2026-12-07_17", "core": "Lion-R2"},
+    {"from": "doog/2026-12-25_26", "core": "Lion-R2", "hold": "doog #26 was still building in Jenkins on 2026-12-29"},
+    {"from": "doog/2026-12-08_21", "core": "Cheetah-R1"},
+    {"from": "doog/2026-12-10_22", "core": "Cheetah-R1"},
+    {"from": "doog/2026-12-11_23", "core": "Cheetah-R1"},
+    {"from": "Bigsky_spec26int_usrddp/2026-12-16_9", "core": "Cheetah-R1", "to": "2026-12-16_9-bigsky"},
+    {"from": "Bigsky_spec26int_usrddp/2026-12-19_10", "core": "Cheetah-R1"}
+  ]
+}

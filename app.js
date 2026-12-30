@@ -1,0 +1,216 @@
+'use strict';
+// Front end of the flagbench dashboard. Shows the live status from flagbench-dashboard.py, or a saved snapshot of it.
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const link = (url, text) => /^https?:/.test(url) ? `<a href="${esc(url)}" target="_blank" rel="noopener">${text}</a>` : '';
+const STATUS = {passed: '✓ Passed', partial: '! Partial', failed: '✗ Failed', error: '✗ Error', buildfailed: '✗ Build failed', running: '… Running', noresult: '? No result', notrun: 'Not run'};
+const two = n => String(n).padStart(2, '0');
+// Times arrive as seconds since 1970 and are shown in the viewer's own time zone.
+const when = s => { const d = new Date(s * 1000); return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`; };
+const plain = s => STATUS[s].replace(/^\W /, '');
+let D, tests, hwName, benchmark = '', shown = '';  // benchmark: the selected one, '' = all; shown: what D was made from
+const platforms = hw => D.platforms?.[hw] || (hw === 'bigsky' ? ['bigsky'] : ['sysqemu', 'fpga']);  // older snapshots have no list
+
+const label = a => STATUS[a.state] + (a.total && !['passed', 'buildfailed'].includes(a.state) ? ` ${a.passed}/${a.total}` : '');
+const tag = a => `<span class="tag ${a.state}">${label(a)}</span>`;
+const testName = t => [hwName[t.hw], t.bench, t.option, t.cc, t.plat].join(' / ');
+const count = list => list.reduce((n, t) => (n[t.state] = (n[t.state] || 0) + 1, n), {});
+const failing = t => t.state !== 'passed' && t.state !== 'notrun';
+
+async function getJSON(url) {
+  const res = await fetch(url, {cache: 'no-store'});
+  if (!res.ok) throw new Error(`cannot read ${url} (HTTP ${res.status})`);
+  return res.json();
+}
+const MAX_AGE = 3600;  // seconds; older data is fetched again
+const CACHE = 'flagbench:' + location.pathname;
+let current = null, fetched = 0, offline = false;  // current: last copy of the live status; fetched: when this page last asked
+try { current = JSON.parse(localStorage.getItem(CACHE)); } catch { /* no usable copy */ }
+const snapshotTimes = {};
+async function snapshots() {
+  const files = await getJSON('api/snapshots'), old = $('#snapshot').value;
+  files.forEach(f => { snapshotTimes[f.name] = f.at; });
+  $('#snapshot').innerHTML = '<option value="">Current</option>' + files.map(f => `<option value="${esc(f.name)}">${when(f.at)}</option>`).join('');
+  $('#snapshot').value = old in snapshotTimes ? old : '';
+}
+async function fetchCurrent() {
+  fetched = Date.now();
+  current = await getJSON('api/current');
+  try { localStorage.setItem(CACHE, JSON.stringify(current)); } catch { /* storage full or blocked */ }
+  await snapshots().catch(() => {});
+}
+async function load(force) {
+  const name = $('#snapshot').value;
+  let data;
+  if (name) data = await getJSON('data/' + encodeURIComponent(name));
+  else {
+    const old = !current?.synced_at || Date.now() / 1000 - current.synced_at > MAX_AGE;
+    if (force || !current || current.syncing || (old && Date.now() - fetched > 5 * 60e3)) {
+      $('#refresh').classList.add('busy');
+      try { await fetchCurrent(); offline = false; } catch (e) { if (!current) throw e; offline = true; }
+    }
+    data = current;
+  }
+  if (name !== $('#snapshot').value) return false;  // another one was picked meanwhile
+  $('#synced').textContent = name ? `Snapshot of ${when(snapshotTimes[name])}` : data.synced_at ? `Synced ${when(data.synced_at)}` : 'First sync running…';
+  $('#refresh').hidden = !!name;
+  $('#refresh').classList.toggle('busy', !name && !!data.syncing && !offline);
+  if (!name && data.syncing && !offline) setTimeout(show, 3000);  // the server is syncing: look again shortly
+  $('#stale').textContent = !name && offline ? 'Cannot reach the server: showing the last copy this browser saved.'
+    : !name && data.static && Date.now() / 1000 - data.synced_at > 1.5 * MAX_AGE ? 'The published data is old: the publisher may have stopped.' : '';
+  const key = name + JSON.stringify({...data, generated: '', generated_at: 0, synced_at: 0, syncing: false});
+  if (key === shown) return false;  // nothing changed: leave the page alone
+  shown = key;
+  D = data;
+  hwName = Object.fromEntries(D.hardware);
+  const fill = (id, all, items) => { const old = $(id).value; $(id).innerHTML = `<option value="">${all}</option>` + items.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join(''); $(id).value = items.some(([v]) => v === old) ? old : ''; };
+  fill('#hw', 'All hardware', D.hardware);
+  if (!D.benchmarks.includes(benchmark)) benchmark = '';
+  fill('#status', 'Any status', Object.keys(STATUS).map(s => [s, plain(s)]));
+  // One entry per test, showing its newest attempt that has a final result.
+  tests = [];
+  for (const [hw] of D.hardware) for (const bench of D.benchmarks) for (const option of D.options) for (const cc of D.compilers)
+    for (const plat of platforms(hw)) {
+      const key = [hw, bench, option, cc, plat].join('|'), tries = D.attempts[key] || [];
+      const best = tries.find(a => a.state !== 'noresult') || tries[0];  // a running attempt counts as current
+      tests.push({key, hw, bench, option, cc, plat, tries, best, newer: best !== tries[0], state: best ? best.state : 'notrun'});
+    }
+  return true;
+}
+
+function pie(n) {
+  const states = Object.keys(STATUS).filter(s => s !== 'notrun'), total = states.reduce((t, s) => t + (n[s] || 0), 0);
+  const xy = a => `${100 + 97 * Math.sin(a)} ${100 - 97 * Math.cos(a)}`;
+  let at = 0;
+  const slices = states.filter(s => n[s]).map(s => {
+    const from = at, to = at += Math.min(n[s] / total, .99999) * 2 * Math.PI;
+    return `<path data-status="${s}" class="${s}" fill="var(--s)" d="M100 100L${xy(from)}A97 97 0 ${to - from > Math.PI ? 1 : 0} 1 ${xy(to)}Z"><title>${plain(s)}: ${n[s]} of ${total}</title></path>`;
+  }).join('');
+  const shine = '<defs><linearGradient id="shine" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".55"/><stop offset="1" stop-color="#fff" stop-opacity=".05"/></linearGradient></defs><ellipse cx="100" cy="56" rx="76" ry="48" fill="url(#shine)" pointer-events="none"/>';
+  return `<svg viewBox="0 0 200 200" role="img" aria-label="Results of attempted tests">${slices}${total ? shine : ''}</svg>
+    <div class="legend">${[...states, 'notrun'].map(s => `<button data-status="${s}" class="${s}${$('#status').value === s ? ' on' : ''}"><i></i>${plain(s)}<b>${n[s] || 0}</b></button>`).join('')}</div>`;
+}
+function hardware() {
+  return D.hardware.map(([hw, title]) => {
+    const all = tests.filter(t => t.hw === hw), n = count(all), tried = all.length - (n.notrun || 0);
+    return `<div class="meter"><button class="link" data-hw="${esc(hw)}">${esc(title)}</button><div class="bar">${Object.keys(STATUS).filter(s => s !== 'notrun' && n[s]).map(s => `<span class="${s}" style="flex:${n[s]}" title="${plain(s)}: ${n[s]}"></span>`).join('')}</div><span class="sub">${n.passed || 0} passed, ${tried} of ${all.length} tried</span></div>`;
+  }).join('');
+}
+function failingTable(list) {
+  list = list.filter(failing).sort((a, b) => b.best.sort - a.best.sort);
+  if (!list.length) return '<p class="sub">Nothing here.</p>';
+  return `<table class="list"><thead><tr><th>Status</th><th>Test</th><th>Date</th><th></th></tr></thead><tbody>${list.map(t => `<tr data-k="${esc(t.key)}"><td>${tag(t.best)}</td><td><button class="link">${esc(testName(t))}</button></td><td>${when(t.best.sort)}</td><td>${link(t.best.top, 'Jenkins')}</td></tr>`).join('')}</tbody></table>`;
+}
+function board(list) {
+  const want = $('#status').value;
+  const cell = t => {
+    const dim = want && want !== t.state ? ' dim' : '';
+    return t.best ? `<button class="cell ${t.state}${dim}" data-k="${esc(t.key)}" title="${esc(testName(t))}">${label(t.best)}${t.newer ? ' •' : ''}</button>` : `<span class="cell notrun${dim}">Not run</span>`;
+  };
+  return D.hardware.map(([hw, title]) => {
+    const mine = list.filter(t => t.hw === hw), untouched = [];
+    if (!mine.length) return '';
+    const grids = D.benchmarks.map(bench => {
+      const some = mine.filter(t => t.bench === bench);
+      if (!some.length) return '';
+      if (!benchmark && !some.some(t => t.best)) { untouched.push(bench); return ''; }
+      const cols = [...new Set(some.map(t => t.cc + ' ' + t.plat))], at = Object.fromEntries(some.map(t => [t.option + ' ' + t.cc + ' ' + t.plat, t]));
+      return `<h3>${esc(bench)}</h3><table class="board"><tr><th></th>${cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr>${D.options.map(o => `<tr><th>${esc(o)}</th>${cols.map(c => `<td>${cell(at[o + ' ' + c])}</td>`).join('')}</tr>`).join('')}</table>`;
+    }).join('');
+    return `<h2>${esc(title)}</h2>${grids}${untouched.length ? `<p class="sub">Not run: ${untouched.map(b => `<button class="link" data-bench="${esc(b)}">${esc(b)}</button>`).join(', ')}</p>` : ''}`;
+  }).join('') + '<p class="sub">• a newer attempt has no result yet</p>';
+}
+function details(key) {
+  const t = tests.find(x => x.key === key);
+  $('#details').innerHTML = `<form method="dialog"><h2>${esc(testName(t))}</h2><button class="button">Close</button></form>` + t.tries.map(a =>
+    `<div class="att">${tag(a)} &nbsp;${when(a.sort)} &nbsp;${esc(a.run)} &nbsp;${link(a.top, 'Jenkins')} &nbsp;${link(a.nfs, 'NFS')}<p class="sub">Toolchain ${esc(a.toolchain)}, dataset ${esc(a.dataset || 'unknown')}${a.modified ? ', <b>modified</b> (CPU or HWDB differs from the core file)' : ''}${a.scores ? ', ' + link(a.scores, 'scores') : ''}</p>` +
+    (a.jobs.length > 1 ? `<details><summary>${a.jobs.length} jobs</summary><table class="list">${a.jobs.map(j => `<tr><td>${tag(j)}</td><td>${esc(j.name)}${j.note ? `<br><span class="sub">${esc(j.note)}</span>` : ''}</td><td>${link(j.nfs, 'files')}</td></tr>`).join('')}</table></details>` : '') + '</div>').join('');
+  $('#details').showModal();
+}
+function runsTable() {
+  if (!D.runs) return '<p class="sub">This snapshot has no run list.</p>';
+  const hw = $('#hw').value, status = $('#status').value;
+  const rows = D.runs.filter(r => (!hw || r.core.split(', ').includes(hw)) && (!benchmark || r.bench.split(', ').includes(benchmark)) && (!status || r.state === status));
+  if (!rows.length) return '<p class="sub">No runs to show.</p>';
+  return `<table class="list"><thead><tr><th>Status</th><th>Run</th><th>Date</th><th>Core</th><th>Benchmark</th><th>By</th><th>Note</th><th></th></tr></thead><tbody>${rows.map(r => `<tr><td>${tag({state: r.state})}</td><td>${esc(r.id)}</td><td>${when(r.sort)}</td><td>${esc(r.core)}</td><td>${esc(r.bench)}</td><td>${esc(r.user)}</td><td>${esc(r.imported ? 'from ' + r.imported : r.comment)}</td><td>${link(r.top, 'Jenkins')} ${link(r.nfs, 'NFS')}</td></tr>`).join('')}</tbody></table>`;
+}
+function draw() {
+  if (!D) return;
+  const on = (id, v) => !$(id).value || $(id).value === v, tab = ['#failing', '#runs'].includes(location.hash) ? location.hash : '#overview';
+  const list = tests.filter(t => on('#hw', t.hw) && (!benchmark || t.bench === benchmark));
+  $('#pie').innerHTML = pie(count(list));
+  $('#hardware').innerHTML = hardware();
+  $('#bench').innerHTML = ['', ...D.benchmarks].map(b => `<button data-bench="${esc(b)}" class="${b === benchmark ? 'on' : ''}" aria-pressed="${b === benchmark}">${esc(b || 'All')}</button>`).join('');
+  $('#clear').hidden = !(benchmark || $('#hw').value || $('#status').value);
+  $('#failing-count').textContent = `(${list.filter(failing).length})`;
+  $('#title').textContent = {'#failing': 'Not passing', '#runs': 'Runs', '#overview': 'Overview'}[tab];
+  const live = !$('#snapshot').value;
+  $('#save').hidden = !live || !!D.static;
+  $('#launch-open').hidden = !(live && D.launch);
+  $('#problems').textContent = live ? (D.problems || []).join(' · ') : '';
+  document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.hash === tab));
+  $('#view').innerHTML = tab === '#failing' ? failingTable(list.filter(t => on('#status', t.state))) : tab === '#runs' ? runsTable() : board(list);
+}
+
+['#hw', '#status'].forEach(id => $(id).addEventListener('change', draw));
+$('#clear').addEventListener('click', () => { benchmark = $('#hw').value = $('#status').value = ''; draw(); });
+window.addEventListener('hashchange', draw);
+document.addEventListener('click', e => {
+  const el = e.target.closest('a,[data-k],[data-status],[data-hw],[data-bench]');
+  if (!el && e.target === $('#details') && e.clientX < e.target.getBoundingClientRect().left) e.target.close();  // click beside the panel
+  if (!el || el.matches('a')) return;
+  const {k, status, hw, bench} = el.dataset;
+  if (k) return details(k);
+  const toggle = (id, v) => { $(id).value = $(id).value === v ? '' : v; };  // a second click clears it
+  if (status) { toggle('#status', status); if (status === 'passed' || status === 'notrun') location.hash = 'overview'; }
+  if (hw) toggle('#hw', hw);
+  if (bench !== undefined) benchmark = bench;
+  draw();
+  if (bench !== undefined && $('.bar-top').getBoundingClientRect().top < 48) $('.bar-top').scrollIntoView();
+});
+const failed = e => { $('#pie').textContent = $('#hardware').textContent = ''; $('#view').innerHTML = `<b>Cannot load the data:</b> ${esc(e.message)}`; shown = ''; };
+const show = force => load(force === true).then(changed => changed && draw()).catch(e => { $('#refresh').classList.remove('busy'); failed(e); });
+async function refresh() {
+  $('#refresh').classList.add('busy');
+  // The local server can gather anew; a published copy can only be read again.
+  if (current && !current.static) await post('api/sync', {}).catch(() => {});
+  await show(true);
+}
+async function post(url, body, headers) {
+  const res = await fetch(url, {method: 'POST', headers: {'X-Flagbench': '1', ...headers}, body: JSON.stringify(body)});
+  const out = await res.json();
+  if (!res.ok) throw new Error(out.error);
+  return out;
+}
+function launchForm() {
+  const select = (name, label) => `<label>${label} <select name="${name}"><option value="">From the preset</option><option>true</option><option>false</option></select></label>`;
+  const text = (name, label) => `<label>${label} <input name="${name}" autocomplete="off"></label>`;
+  $('#details').innerHTML = `<form method="dialog"><h2>Launch a run</h2><button class="button">Close</button></form>
+    <form id="launch" class="fields"><label>Core <select name="preset">${D.cores.map(c => `<option>${esc(c)}</option>`).join('')}</select></label>
+    <fieldset><legend>Benchmarks (one run each)</legend>${D.benchmarks.map(b => `<label><input type="checkbox" name="bench" value="${esc(b)}"> ${esc(b)}</label>`).join('')}</fieldset>
+    ${select('QEMU', 'sysqemu')}${select('FPGA', 'FPGA')}${select('BIGSKY', 'BigSky')}
+    ${text('STRESS_TEST_PROFILE_ID', 'Profiles (all, or 1,4,9)')}${text('DATASET', 'Dataset')}${text('EXEC_TIMEOUT', 'Timeout (s)')}${text('COMMENT', 'Comment')}
+    <label>Launch key <input name="key" type="password" required></label><button class="button">Launch</button><p id="launched" role="status"></p></form>`;
+  $('#launch').addEventListener('submit', async e => {
+    e.preventDefault();
+    const form = new FormData(e.target), button = e.target.querySelector('.button'), fields = Object.fromEntries(form);
+    delete fields.preset; delete fields.bench; delete fields.key;
+    button.disabled = true;
+    try {
+      const out = await post('api/launch', {preset: form.get('preset'), benchmarks: form.getAll('bench'), fields}, {'X-Flagbench-Key': form.get('key')});
+      $('#launched').textContent = `Queued: ${out.launched.join(', ')}`;
+    } catch (err) {
+      $('#launched').textContent = `Not launched: ${err.message}`;
+      button.disabled = false;
+    }
+  });
+  $('#details').showModal();
+}
+$('#snapshot').addEventListener('change', () => show());
+$('#refresh').addEventListener('click', refresh);
+$('#launch-open').addEventListener('click', launchForm);
+$('#save').addEventListener('click', () => post('api/snapshot', {}).then(snapshots).catch(e => { $('#problems').textContent = e.message; }));
+snapshots().catch(() => {}).then(() => show());
+window.addEventListener('online', () => { fetched = 0; show(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) show(); });
+setInterval(() => { if (!document.hidden && !$('#details').open) show(); }, 60000);  // fetches only when the data is old

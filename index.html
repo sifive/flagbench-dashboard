@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>FlagBench</title>
+<link rel="icon" href="favicon_io/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon_io/favicon-32x32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="favicon_io/favicon-16x16.png">
+<link rel="apple-touch-icon" href="favicon_io/apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <a class="brand" href="#overview">FlagBench</a>
+  <nav><a href="#overview">Overview</a><a href="#failing">Not passing <span id="failing-count"></span></a><a href="#runs">Runs</a></nav>
+  <div class="when"><span id="synced"></span>
+    <button id="refresh" type="button" title="Refresh" aria-label="Refresh"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11a8 8 0 0 1 14-4.5L20 9M20 4v5h-5M20 13a8 8 0 0 1-14 4.5L4 15M4 20v-5h5"/></svg></button>
+    <label>Showing <select id="snapshot"></select></label></div>
+</header>
+<main>
+  <p id="stale" role="alert"></p>
+  <p id="problems" role="alert"></p>
+  <section class="summary">
+    <img src="favicon_io/android-chrome-192x192.png" alt="FlagBench robot" width="150" height="150">
+    <fieldset><legend>Results</legend><div id="pie">Loading…</div></fieldset>
+    <fieldset class="grow"><legend>Hardware</legend><div id="hardware"></div></fieldset>
+  </section>
+  <div class="bar-top"><h1 id="title"></h1>
+    <button id="launch-open" class="button" hidden>Launch…</button><button id="save" class="button" hidden>Save snapshot</button><button id="clear" class="button" hidden>✕ Clear filters</button><select id="hw" aria-label="Hardware"></select><select id="status" aria-label="Status"></select></div>
+  <div id="bench" role="group" aria-label="Benchmark"></div>
+  <section id="view"></section>
+</main>
+<dialog id="details"></dialog>
+<script src="app.js"></script>
+</body>
+</html>

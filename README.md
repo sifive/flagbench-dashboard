@@ -1,0 +1,35 @@
+# FlagBench dashboard
+
+Tracks the Jenkins job `benchmark-staging/flagbench/Regression` and its NFS run folders.
+
+```bash
+PY=/scratch/wstevens/bob-the-builder/.venv/bin/python   # any Python 3.10+ that can import pyjk
+$PY flagbench-dashboard.py                  # http://127.0.0.1:8765/
+$PY flagbench-dashboard.py --allow-launch   # also lets the page start runs; prints a launch key
+$PY -m unittest discover -s tests -t .
+```
+
+## The web page
+
+nfsweb serves files only, so the backend writes a read-only copy there after each sync:
+
+```bash
+$PY flagbench-dashboard.py --publish /nfs/teams/sw/share/https/flagbench-dashboard
+```
+
+Page: https://nfsweb.internal.sifive.com/sw/flagbench-dashboard/
+It updates hourly while this command runs (or each time it is re-run with `--once`), and warns after 90 minutes without an update.
+Its refresh button can only re-read the published files; it cannot start a sync.
+Launching and "Save snapshot" work only on the local address.
+
+Jenkins login comes from pyjk (`~/.pyjk/config.json`) and stays on the server.
+
+- Status is kept and served from cache. The local server syncs when you press refresh, or when someone
+  opens the page and the data is over an hour old. Times are shown in the viewer's time zone.
+- The page shows the current status. "Showing" switches to a saved snapshot in `data/`.
+  One is saved a day after a clean sync, and "Save snapshot" adds one on demand.
+- Status is kept in `var/flagbench.db`, so it outlives Jenkins's 30 days. Do not delete it casually.
+- Cores and benchmarks come from the preset files on the `ham-ci` branch given by `--ham-ci-branch`.
+- `imports.json` lists runs made before `Regression`. They are read where they are, and still found
+  after `tools/move-runs.py` moves them (a dry run unless `--apply`; needs `jenkins-sw` write access).
+  Moving breaks their old NFS links and `RERUN_BUILD_ID` paths unless `--leave-links` is used.

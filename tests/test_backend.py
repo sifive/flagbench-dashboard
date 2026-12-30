@@ -1,0 +1,177 @@
+import json
+import tempfile
+import threading
+import urllib.error
+import urllib.request
+import unittest
+from pathlib import Path
+
+from backend import launch, presets, publish, rundir, view
+from backend.server import App, serve
+from backend.store import Store
+from backend.sync import Syncer
+
+TREE = presets.tree({
+    'default': {'BQEK_TARGET_CPU': 'cheetah', 'HWDB': 'd', 'QEMU': True, 'FPGA': False, 'BIGSKY': False,
+                'BENCHMARK': ['spec2026/intrate', 'geekbench5']},
+    'Lion-R2': {'BQEK_TARGET_CPU': 'lion', 'HWDB': 'l'}, 'Cheetah-R1': {'HWDB': ''}, 'Cheetah-R2': {},
+    'Old_preset': {}})
+
+
+def write(path, text=''):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text if isinstance(text, str) else json.dumps(text))
+
+
+def make_run(folder, job='Regression', number=1):
+    build = 'lion-x-p1'
+    write(folder / 'top/GLOBAL_CONFIG.json', {'TOP_BUILD_URL': f'https://j/job/{job}/{number}/'})
+    write(folder / 'top/BUILD_CONFIG.json', {
+        'BQEK_TARGET_CPU': 'lion', 'BQEK_TARGET_TOOLCHAIN': 'clang-rv64', 'BQEK_TARGET_BENCH': 'spec2026/intrate',
+        'BUILD_VARIANTS': {build: {'BQEK_TARGET_OPTION': 'compiler-flags/stress-test-profile-1'}}})
+    write(folder / 'top/TEST_CONFIG.json', {'TEST_SEQUENCE': [
+        {f'{build}:qmp-qemu-nbd': {'TEST_CASE_GROUP': {'g': ''}}},
+        {f'{build}:auto': {'TESTBED_CONFIG': {'name': 'a_b_bigsky-localhost'}, 'TEST_CASE_GROUP': {'h': ''}}}]})
+    return build
+
+
+class Status(unittest.TestCase):
+    def test_first_match_wins(self):
+        for done, slack, running, want in (
+                (True, ('counts', 2, 0), True, 'passed'), (False, ('counts', 14, 13), True, 'partial'),
+                (False, ('counts', 14, 0), False, 'failed'), (False, ('na',), True, 'error'),
+                (False, ('starting',), True, 'running'), (False, None, False, 'noresult')):
+            self.assertEqual(rundir.job_state(done, slack, running)['state'], want)
+
+    def test_slack_counts_with_backticks(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(Path(d) / 's', '- b: qmp-qemu-nbd: x 14/13/`1`/0\n')
+            self.assertEqual(rundir.read_slack(Path(d) / 's'), ('counts', 14, 13))
+            write(Path(d) / 's', '- b: 2/0/`1`/1 (make error)\n')
+            self.assertEqual(rundir.read_slack(Path(d) / 's'), ('counts', 2, 0))
+
+    def test_bigsky_files_use_the_testbed_suffix_and_failed_build_blocks_tests(self):
+        with tempfile.TemporaryDirectory() as d:
+            run = Path(d)
+            build = make_run(run)
+            write(run / f'builder/{build}/latest/done')
+            write(run / f'slack/test_{build}_qmp-qemu-nbd_g.txt', 'x 2/1/1/0')
+            write(run / f'tester/{build}/bigsky-localhost_h/latest/done')
+            tests = rundir.parse(run, False)['builds'][0]['tests']
+            self.assertEqual([(t['platform'], t['state']) for t in tests],
+                             [('sysqemu', 'partial'), ('bigsky', 'passed')])
+            (run / f'builder/{build}/latest/done').unlink()
+            write(run / f'slack/build_{build}.txt', '- b: 2/0/2/0')
+            states = [t['state'] for t in rundir.parse(run, False)['builds'][0]['tests']]
+            self.assertEqual(states, ['buildfailed', 'buildfailed'])
+
+
+class Sync(unittest.TestCase):
+    def test_imported_run_is_read_before_and_after_the_move(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            job = d / 'nfs/x/flagbench'
+            make_run(job / 'doog/2026-01-01_7', 'doog', 7)
+            make_run(job / 'Bob/2026-01-02_8', 'Bob', 8)
+            write(d / 'imports.json', {'runs': [{'from': 'doog/2026-01-01_7', 'core': 'Lion-R2'}]})
+            store = Store(d / 'db')
+            syncer = Syncer(store, None, d / 'nfs', 'x/flagbench/Regression', 'https://web', d / 'imports.json')
+            self.assertEqual(syncer.sync(), [])
+            self.assertEqual(list(store.all('run')), ['2026-01-01_7'])  # Bob is not tracked
+            (job / 'Regression').mkdir()
+            (job / 'doog/2026-01-01_7').rename(job / 'Regression/2026-01-01_7')
+            syncer.sync()
+            run = store.get('run', '2026-01-01_7')
+            self.assertIn('/Regression/', run['folder'])
+            self.assertEqual(run['core'], 'Lion-R2')
+            data = view.build_view(TREE, [run], [], [], syncer._folder_of)
+            self.assertIn('Lion-R2|spec2026/intrate|stress-test-profile-1|clang|sysqemu', data['attempts'])
+
+
+class Launch(unittest.TestCase):
+    def test_one_request_per_benchmark_with_only_changes(self):
+        got = launch.requests(TREE, 'Lion-R2', ['spec2026/intrate', 'geekbench5'], {'FPGA': 'true', 'DATASET': ''})
+        self.assertEqual(got, [{'PRESET': 'Lion-R2', 'BENCHMARK': b, 'FPGA': 'true'}
+                               for b in ('spec2026/intrate', 'geekbench5')])
+
+    def test_refused_combinations(self):
+        for preset, fields in (('Cheetah-R2', {'FPGA': 'true'}), ('Lion-R2', {'BIGSKY': 'true'}),
+                               ('Old_preset', {}), ('Lion-R2', {'QEMU': 'false'}),
+                               ('Lion-R2', {'PIPELINE_BRANCH': 'x'})):
+            with self.assertRaises(ValueError):
+                launch.requests(TREE, preset, ['geekbench5'], fields)
+
+
+class FakeJenkins:
+    def __init__(self):
+        self.sent = []
+
+    def launch(self, params):
+        self.sent.append(params)
+        return 'https://j/queue/item/1/'
+
+class Publish(unittest.TestCase):
+    def test_only_the_page_and_its_data_are_published(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            for name in (*publish.PAGE, 'favicon_io/a.png', 'imports.json', 'var/flagbench.db'):
+                write(d / 'app' / name, name)
+            write(d / 'app/data/flagbench-2026-01-01_000000.json', {})
+            store = Store(d / 'db')
+            syncer = Syncer(store, None, d, 'x/Regression', 'https://web', d / 'none.json')
+            app = App(d / 'app', d / 'app/data', store, syncer, lambda: TREE, 'secret')
+            app.tree = TREE
+            publish.publish(app, d / 'web')
+            got = sorted(str(p.relative_to(d / 'web')) for p in (d / 'web').rglob('*') if p.is_file())
+            self.assertEqual(got, ['api/current', 'api/snapshots', 'app.js', 'data/flagbench-2026-01-01_000000.json',
+                                   'favicon_io/a.png', 'index.html', 'style.css'])
+            current = json.loads((d / 'web/api/current').read_text())
+            self.assertEqual((current['static'], current['launch']), (True, False))
+            self.assertNotIn('secret', (d / 'web/api/current').read_text())
+
+
+class Server(unittest.TestCase):
+    def test_launch_needs_the_key_and_files_stay_inside_the_app(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            jenkins = FakeJenkins()
+            store = Store(d / 'db')
+            syncer = Syncer(store, jenkins, d, 'x/Regression', 'https://web', d / 'none.json')
+            app = App(d, d / 'data', store, syncer, lambda: TREE, 'secret')
+            app.tree = TREE
+            server = serve(app, '127.0.0.1', 0)
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            base = f'http://127.0.0.1:{server.server_port}'
+
+            def status(path, body=None, **headers):
+                data = None if body is None else json.dumps(body).encode()
+                try:
+                    with urllib.request.urlopen(urllib.request.Request(base + path, data, headers)) as r:
+                        return r.status
+                except urllib.error.HTTPError as e:
+                    return e.code
+
+            body = {'preset': 'Lion-R2', 'benchmarks': ['geekbench5'], 'fields': {}}
+            mine = {'X-Flagbench': '1'}
+            self.assertEqual(status('/api/launch', body), 403)
+            self.assertEqual(status('/api/launch', body, **mine, **{'X-Flagbench-Key': 'wrong'}), 403)
+            self.assertEqual(jenkins.sent, [])
+            self.assertEqual(status('/api/launch', body, **mine, **{'X-Flagbench-Key': 'secret'}), 200)
+            self.assertEqual(jenkins.sent, [{'PRESET': 'Lion-R2', 'BENCHMARK': 'geekbench5'}])
+            self.assertEqual([r['state'] for r in app.current()['runs']], ['running'])
+            app.busy, app.synced_at = False, 0
+            app.wake.clear()
+            self.assertEqual(status('/api/current'), 200)
+            self.assertTrue(app.wake.is_set())  # old data: a visit asks for a sync
+            app.busy, app.synced_at = False, 10 ** 12
+            app.wake.clear()
+            status('/api/current')
+            self.assertFalse(app.wake.is_set())  # fresh data: the cache is served as is
+            for path in ('/data/../db', '/favicon_io/../db', '/db', '/flagbench-dashboard.py'):
+                self.assertEqual(status(path), 404)
+
+
+if __name__ == '__main__':
+    unittest.main()

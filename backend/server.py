@@ -1,0 +1,177 @@
+"""HTTP API and the static page."""
+import hmac
+import json
+import re
+import threading
+import time
+from datetime import datetime
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from . import launch, publish, view
+
+STATIC = {'/': ('index.html', 'text/html'), '/index.html': ('index.html', 'text/html'),
+          '/app.js': ('app.js', 'text/javascript'), '/style.css': ('style.css', 'text/css')}
+ICON = re.compile(r'/favicon_io/([\w.-]+\.(png|ico|webmanifest))')
+SNAPSHOT = re.compile(r'flagbench-\d{4}-\d\d-\d\d_\d{6}\.json')
+
+
+class App:
+    def __init__(self, root, data_dir, store, syncer, load_tree, key, publish_dir=None, max_age=3600):
+        self.root, self.data_dir = Path(root), Path(data_dir)
+        self.store, self.syncer, self.load_tree, self.key = store, syncer, load_tree, key
+        self.tree = store.get('meta', 'tree') or {'cores': {}, 'benchmarks': []}
+        self.problems = []
+        self.publish_dir, self.max_age = publish_dir, max_age
+        self.synced_at, self.busy = store.get('meta', 'synced_at') or 0, False
+        self.wake, self.lock = threading.Event(), threading.Lock()
+
+    def sync_once(self):
+        with self.lock:
+            problems, warnings = [], []
+            try:
+                self.tree = self.load_tree()
+                self.store.put('meta', 'tree', self.tree)
+            except Exception as e:
+                if not self.tree['cores']:
+                    problems.append(f'Presets: {e}')
+                else:
+                    warnings.append('Presets: not refreshed, using the last copy read')
+            problems += self.syncer.sync()
+            self.problems, self.synced_at = warnings + problems, int(time.time())
+            self.store.put('meta', 'synced_at', self.synced_at)
+            today = f'flagbench-{datetime.now():%Y-%m-%d}_'
+            if not problems and self.store.all('run') and not any(n.startswith(today) for n in self.snapshots()):
+                self.save_snapshot()  # one automatic snapshot a day, only when the runs were read cleanly
+            if self.publish_dir:
+                try:
+                    publish.publish(self, self.publish_dir)
+                except OSError as e:
+                    self.problems.append(f'Publish: {e}')
+
+    def stale(self):
+        return time.time() - self.synced_at >= self.max_age
+
+    def request_sync(self):
+        self.busy = True
+        self.wake.set()
+
+    def loop(self):
+        """Sync when asked. A published copy cannot ask, so with publishing also sync when it gets old."""
+        if self.publish_dir or self.stale():
+            self.request_sync()
+        while True:
+            timeout = max(1, self.synced_at + self.max_age - time.time()) if self.publish_dir else None
+            self.wake.wait(timeout)
+            self.wake.clear()
+            self.busy = True
+            try:
+                self.sync_once()
+            except Exception as e:
+                self.problems, self.synced_at = [f'Sync: {type(e).__name__}: {e}'], int(time.time())
+            self.busy = self.wake.is_set()
+
+    def current(self):
+        data = view.build_view(self.tree, self.store.all('run').values(), self.store.all('build').values(),
+                               self.store.all('launch').values(), self.syncer._folder_of)
+        data.update(synced_at=self.synced_at, syncing=self.busy, problems=self.problems, launch=bool(self.key))
+        return data
+
+    def snapshots(self):
+        return sorted((p.name for p in self.data_dir.glob('flagbench-*.json') if SNAPSHOT.fullmatch(p.name)),
+                      reverse=True)
+
+    def snapshot_list(self):
+        # File names carry this machine's local time; send the instant so the browser can show its own.
+        return [{'name': n, 'at': int(datetime.strptime(n[10:-5], '%Y-%m-%d_%H%M%S').timestamp())}
+                for n in self.snapshots()]
+
+    def save_snapshot(self):
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        name = f'flagbench-{datetime.now():%Y-%m-%d_%H%M%S}.json'
+        data = view.build_view(self.tree, self.store.all('run').values(), self.store.all('build').values(),
+                               [], self.syncer._folder_of)
+        tmp = self.data_dir / (name + '.tmp')
+        tmp.write_text(json.dumps(data))
+        tmp.replace(self.data_dir / name)
+        return name
+
+    def do_launch(self, body):
+        wanted = launch.requests(self.tree, body.get('preset'), body.get('benchmarks'), body.get('fields') or {})
+        sent = []
+        for params in wanted:
+            queue = self.syncer.jenkins.launch(params)
+            self.store.put('launch', f'{time.time_ns()}', {'time': time.time(), 'params': params, 'queue': queue})
+            sent.append(params['BENCHMARK'])
+        self.request_sync()
+        return sent
+
+
+def serve(app, host, port):
+    class Handler(BaseHTTPRequestHandler):
+        def reply(self, status, body, kind='application/json'):
+            if not isinstance(body, bytes):
+                body = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header('Content-Type', kind)
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.end_headers()
+            self.wfile.write(body)
+
+        def file(self, path, kind):
+            if not path.is_file():
+                return self.reply(HTTPStatus.NOT_FOUND, {'error': 'not found'})
+            self.reply(HTTPStatus.OK, path.read_bytes(), kind)
+
+        def do_GET(self):
+            path = self.path.split('?')[0]
+            if path == '/api/current':
+                if app.stale() and not app.busy:
+                    app.request_sync()  # someone is looking and the data is old
+                return self.reply(HTTPStatus.OK, app.current())
+            if path == '/api/snapshots':
+                return self.reply(HTTPStatus.OK, app.snapshot_list())
+            if path.startswith('/data/') and SNAPSHOT.fullmatch(path[6:]):
+                return self.file(app.data_dir / path[6:], 'application/json')
+            if path in STATIC:
+                name, kind = STATIC[path]
+                return self.file(app.root / name, kind + '; charset=utf-8')
+            m = ICON.fullmatch(path)
+            if m:
+                kind = {'png': 'image/png', 'ico': 'image/x-icon'}.get(m[2], 'application/manifest+json')
+                return self.file(app.root / 'favicon_io' / m[1], kind)
+            self.reply(HTTPStatus.NOT_FOUND, {'error': 'not found'})
+
+        def do_POST(self):
+            # Another web page cannot add this header without CORS permission, which is never given.
+            if self.headers.get('X-Flagbench') != '1':
+                return self.reply(HTTPStatus.FORBIDDEN, {'error': 'missing X-Flagbench header'})
+            try:
+                length = int(self.headers.get('Content-Length') or 0)
+                if not 0 <= length <= 10000:
+                    raise ValueError('request too large')
+                body = json.loads(self.rfile.read(length) or b'{}')
+                if self.path == '/api/sync':
+                    app.request_sync()
+                    return self.reply(HTTPStatus.ACCEPTED, {})
+                if self.path == '/api/snapshot':
+                    return self.reply(HTTPStatus.OK, {'name': app.save_snapshot()})
+                if self.path == '/api/launch':
+                    given = self.headers.get('X-Flagbench-Key', '').encode()
+                    if not app.key or not hmac.compare_digest(given, app.key.encode()):
+                        return self.reply(HTTPStatus.FORBIDDEN, {'error': 'wrong launch key, or launching is off'})
+                    return self.reply(HTTPStatus.OK, {'launched': app.do_launch(body)})
+                self.reply(HTTPStatus.NOT_FOUND, {'error': 'not found'})
+            except (ValueError, AttributeError, TypeError) as e:
+                self.reply(HTTPStatus.BAD_REQUEST, {'error': str(e)})
+            except Exception as e:
+                self.reply(HTTPStatus.BAD_GATEWAY, {'error': str(e)})
+
+        def log_message(self, fmt, *args):
+            if self.command == 'POST':
+                super().log_message(fmt, *args)
+
+    return ThreadingHTTPServer((host, port), Handler)
