@@ -2,12 +2,24 @@
 
 Tracks the Jenkins job `benchmark-staging/flagbench/Regression` and its NFS run folders.
 
+Set up once (needs Python 3.10+):
+
 ```bash
-PY=/scratch/wstevens/bob-the-builder/.venv/bin/python   # any Python 3.10+ that can import pyjk
+git submodule update --init          # third_party/pyjk
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+```
+
+Run:
+
+```bash
+PY=.venv/bin/python
 $PY flagbench-dashboard.py                  # http://127.0.0.1:8765/
 $PY flagbench-dashboard.py --allow-launch   # also lets the page start runs; prints a launch key
 $PY -m unittest discover -s tests -t .
 ```
+
+Without a `~/.pyjk/config.json`, the first start asks for your Jenkins username and API token.
 
 ## The web page
 
