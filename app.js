@@ -135,7 +135,7 @@ function runsTable() {
   const hw = $('#hw').value, status = $('#status').value;
   const rows = D.runs.filter(r => (!hw || r.core.split(', ').includes(hw)) && (!benchmark || r.bench.split(', ').includes(benchmark)) && (!status || r.state === status));
   if (!rows.length) return '<p class="sub">No runs to show.</p>';
-  return `<table class="list"><thead><tr><th>Status</th><th>Run</th><th>Date</th><th>Core</th><th>Benchmark</th><th>By</th><th>Note</th><th></th></tr></thead><tbody>${rows.map(r => `<tr><td>${tag({state: r.state})}</td><td>${esc(r.id)}</td><td>${when(r.sort)}</td><td>${esc(r.core)}</td><td>${esc(r.bench)}</td><td>${esc(r.user)}</td><td>${esc(r.imported ? 'from ' + r.imported : r.comment)}</td><td>${link(r.top, 'Jenkins')} ${link(r.nfs, 'NFS')}</td></tr>`).join('')}</tbody></table>`;
+  return `<table class="list"><thead><tr><th>Status</th><th>Run</th><th>Date</th><th>Core</th><th>Benchmark</th><th>By</th><th>Option set</th><th></th></tr></thead><tbody>${rows.map(r => `<tr title="${esc(r.imported ? 'from ' + r.imported : r.comment)}"><td>${tag({state: r.state})}</td><td>${esc(r.id)}</td><td>${when(r.sort)}</td><td>${esc(r.core)}</td><td>${esc(r.bench)}</td><td>${esc(r.user)}</td><td>${esc(r.options || '')}</td><td>${link(r.top, 'Jenkins')} ${link(r.nfs, 'NFS')}</td></tr>`).join('')}</tbody></table>`;
 }
 const DRY_RUN = 'Dry run mode: the pipeline runs with DRY_RUN_PIPELINE=true and nothing is built.';
 const benchName = b => ({'spec2026/intrate': 'spec2026int', 'spec2026/fprate': 'spec2026fp'})[b] || b;
@@ -193,7 +193,7 @@ function runForm(core, bench) {
     button.disabled = true;
     try {
       await post('api/launch', {preset: core, benchmarks: [bench], fields});
-      $('#run-result').textContent = `Queued on Regression${D.dry_run ? ' as a dry run' : ''}. It shows under Runs.`;
+      $('#run-result').textContent = `Queued on Regression${D.dry_run ? ' as a dry run' : ''}. It shows under History.`;
       show(true);
     } catch (err) {
       $('#run-result').textContent = `Not launched: ${err.message}`;
@@ -204,7 +204,7 @@ function runForm(core, bench) {
 }
 function draw() {
   if (!D) return;
-  const on = (id, v) => !$(id).value || $(id).value === v, tab = ['#failing', '#runs', '#tree'].includes(location.hash) ? location.hash : '#overview';
+  const on = (id, v) => !$(id).value || $(id).value === v, tab = ['#failing', '#history', '#tree'].includes(location.hash) ? location.hash : '#overview';
   const list = tests.filter(t => on('#hw', t.hw) && (!benchmark || t.bench === benchmark));
   $('#pie').innerHTML = pie(count(list));
   $('#hardware').innerHTML = hardware();
@@ -212,13 +212,13 @@ function draw() {
   $('#clear').hidden = tab === '#tree' || !(benchmark || $('#hw').value || $('#status').value);
   $('#bench').hidden = $('#hw').hidden = $('#status').hidden = tab === '#tree';  // the tree is not filtered
   $('#failing-count').textContent = `(${list.filter(failing).length})`;
-  $('#title').textContent = {'#failing': 'Not passing', '#runs': 'Runs', '#tree': 'Tree', '#overview': 'Overview'}[tab];
+  $('#title').textContent = {'#failing': 'Not passing', '#history': 'History', '#tree': 'Tree', '#overview': 'Overview'}[tab];
   const live = !$('#snapshot').value;
   $('#save').hidden = !live || !!D.static;
   $('#launch-open').hidden = !(live && D.launch);
   $('#problems').textContent = live ? (D.problems || []).join(' · ') : '';
   document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.hash === tab));
-  $('#view').innerHTML = tab === '#failing' ? failingTable(list.filter(t => on('#status', t.state))) : tab === '#runs' ? runsTable() : tab === '#tree' ? treeView() : board(list);
+  $('#view').innerHTML = tab === '#failing' ? failingTable(list.filter(t => on('#status', t.state))) : tab === '#history' ? runsTable() : tab === '#tree' ? treeView() : board(list);
 }
 
 ['#hw', '#status'].forEach(id => $(id).addEventListener('change', draw));

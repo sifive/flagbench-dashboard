@@ -1,4 +1,5 @@
 """Shape the stored runs into the JSON the page (and the snapshots) use."""
+import re
 import time
 from datetime import datetime
 
@@ -65,6 +66,38 @@ def toolchain_of(params, cores):
     return name.split('-')[0]
 
 
+def profile_set(ids):
+    """[1, 2, 3, 9] -> '1-3,9'."""
+    spans = []
+    for i in sorted(set(ids)):
+        if spans and i == spans[-1][1] + 1:
+            spans[-1][1] = i
+        else:
+            spans.append([i, i])
+    return ','.join(str(a) if a == b else f'{a}-{b}' for a, b in spans)
+
+
+def option_set(options):
+    """What a run folder built: 'stress-test-profiles 1-3', 'O3', ..."""
+    profiles = [o for o in options if re.fullmatch(r'stress-test-profile-\d+', o)]
+    out = [f"stress-test-profiles {profile_set(int(o.rsplit('-', 1)[1]) for o in profiles)}"] if profiles else []
+    return ', '.join(out + sorted(set(options) - set(profiles)))
+
+
+def requested_options(params, cores):
+    """The same for a run known only by its parameters."""
+    preset = cores.get(params.get('PRESET')) or {}
+
+    def value(key):
+        given = params.get(key)
+        return str(preset.get(key) or '' if given in (None, '', '(preset)') else given)
+
+    kind = value('BQEK_TARGET_OPTION_PRESET').removeprefix('compiler-flags/')
+    if kind == 'stress-test-profiles':
+        return f"{kind} {value('STRESS_TEST_PROFILE_ID')}".strip()
+    return value('BQEK_CUSTOM_TARGET_OPTION') if kind == 'custom' else kind
+
+
 def build_view(tree, runs, builds, launches, folder_of):
     cores = tree['cores']
     platforms = {name: core_platforms(settings) for name, settings in cores.items()}
@@ -97,6 +130,7 @@ def build_view(tree, runs, builds, launches, folder_of):
                          'state': run_state(run), 'core': ', '.join(sorted(hw_seen)),
                          'bench': ', '.join(sorted({b['bench'] for b in run['builds']})), 'user': '',
                          'toolchain': ', '.join(sorted({b['compiler'] for b in run['builds']})),
+                         'options': option_set([b['option'] for b in run['builds']]),
                          'comment': '', 'top': run['top'], 'nfs': run['web'], 'imported': run['imported']})
     by_id = {r['id']: r for r in run_list}
     for build in sorted(builds, key=lambda b: b['number']):
@@ -110,7 +144,7 @@ def build_view(tree, runs, builds, launches, folder_of):
                              'date': datetime.fromtimestamp(build['timestamp']).strftime('%Y-%m-%d %H:%M'),
                              'state': jenkins_state(build), 'core': p.get('PRESET') or '',
                              'bench': p.get('BENCHMARK') or '', 'user': build['user'],
-                             'toolchain': toolchain_of(p, cores),
+                             'toolchain': toolchain_of(p, cores), 'options': requested_options(p, cores),
                              'comment': ('sync only' if p.get('SYNC_ONLY')
                                          else ': '.join(filter(None, ('dry run' if p.get('DRY_RUN_PIPELINE') else '', p.get('COMMENT'))))), 'top': build['url'], 'nfs': '', 'imported': ''})
     for launch in launches:
@@ -119,7 +153,8 @@ def build_view(tree, runs, builds, launches, folder_of):
                              'date': datetime.fromtimestamp(launch['time']).strftime('%Y-%m-%d %H:%M'),
                              'state': 'running', 'core': launch['params']['PRESET'],
                              'bench': launch['params']['BENCHMARK'], 'user': '',
-                             'toolchain': toolchain_of(launch['params'], cores), 'comment': ('dry run, ' if launch['params'].get('DRY_RUN_PIPELINE') else '') + 'waiting in the queue',
+                             'toolchain': toolchain_of(launch['params'], cores),
+                             'options': requested_options(launch['params'], cores), 'comment': ('dry run, ' if launch['params'].get('DRY_RUN_PIPELINE') else '') + 'waiting in the queue',
                              'top': '', 'nfs': '', 'imported': ''})
     for tries in attempts.values():
         tries.sort(key=lambda a: a['sort'], reverse=True)
