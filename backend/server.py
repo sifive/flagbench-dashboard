@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import launch, publish, view
+from .runqueue import RunQueue
 
 STATIC = {'/': ('index.html', 'text/html'), '/index.html': ('index.html', 'text/html'),
           '/app.js': ('app.js', 'text/javascript'), '/style.css': ('style.css', 'text/css')}
@@ -20,7 +21,7 @@ ACTIVE_AGE = 60  # seconds
 
 
 class App:
-    def __init__(self, root, data_dir, store, syncer, load_tree, publish_dir=None, max_age=3600, dry_run=False):
+    def __init__(self, root, data_dir, store, syncer, load_tree, publish_dir=None, max_age=3600, dry_run=False, queue_file=None):
         self.root, self.data_dir = Path(root), Path(data_dir)
         self.store, self.syncer, self.load_tree, self.dry_run = store, syncer, load_tree, dry_run
         self.tree = store.get('meta', 'tree') or {'cores': {}, 'benchmarks': []}
@@ -28,6 +29,7 @@ class App:
         self.publish_dir, self.max_age = publish_dir, max_age
         self.synced_at, self.busy = store.get('meta', 'synced_at') or 0, False
         self.wake, self.lock = threading.Event(), threading.Lock()
+        self.queue = RunQueue(queue_file or self.root / 'var' / 'queue.json', self.start_run)
 
     def sync_once(self):
         with self.lock:
@@ -103,18 +105,22 @@ class App:
         return name
 
     def do_launch(self, body):
+        """Check a request and put its runs in the shared queue."""
         wanted = launch.requests(self.tree, body.get('preset'), body.get('benchmarks'), body.get('fields') or {})
         if not self.syncer.jenkins:
             raise ValueError('launching needs Jenkins')
-        sent = []
         for params in wanted:
             if self.dry_run:
                 params['DRY_RUN_PIPELINE'] = 'true'
-            queue = self.syncer.jenkins.launch(params)
-            self.store.put('launch', f'{time.time_ns()}', {'time': time.time(), 'params': params, 'queue': queue})
-            sent.append(params['BENCHMARK'])
+            title = params.get('COMMENT') or f"{params['PRESET'].replace('-', ' ')} / {params['BENCHMARK']}"
+            self.queue.add(title, params)
+        return [p['BENCHMARK'] for p in wanted]
+
+    def start_run(self, params):
+        """Send one run from the queue to Jenkins."""
+        queue = self.syncer.jenkins.launch(params)
+        self.store.put('launch', f'{time.time_ns()}', {'time': time.time(), 'params': params, 'queue': queue})
         self.request_sync()
-        return sent
 
 
 def serve(app, host, port):
@@ -141,6 +147,8 @@ def serve(app, host, port):
                 if app.stale() and not app.busy:
                     app.request_sync()  # someone is looking and the data is old
                 return self.reply(HTTPStatus.OK, app.current())
+            if path == '/api/queue':
+                return self.reply(HTTPStatus.OK, app.queue.list())
             if path == '/api/snapshots':
                 return self.reply(HTTPStatus.OK, app.snapshot_list())
             if path.startswith('/data/') and SNAPSHOT.fullmatch(path[6:]):
@@ -166,6 +174,10 @@ def serve(app, host, port):
                 if self.path == '/api/sync':
                     app.request_sync()
                     return self.reply(HTTPStatus.ACCEPTED, {})
+                if self.path == '/api/queue/cancel':
+                    if not app.queue.cancel(body.get('id')):
+                        return self.reply(HTTPStatus.CONFLICT, {'error': 'already started or removed'})
+                    return self.reply(HTTPStatus.OK, {})
                 if self.path == '/api/snapshot':
                     return self.reply(HTTPStatus.OK, {'name': app.save_snapshot()})
                 if self.path == '/api/launch':

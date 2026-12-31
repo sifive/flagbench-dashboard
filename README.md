@@ -27,6 +27,8 @@ status of its newest run with that toolchain. While a run is going, an open page
 Presets follow `config/jenkins-sw/benchmark/flagbench/presets/README.md` in ham-ci. Each sync (refresh button,
 opening the page when the data is over an hour old, or hourly while publishing) fetches the branch again.
 Every preset file is a core except `default.json` and those in `IGNORE` in `backend/presets.py`.
+Confirmed runs wait 10 s in a queue everyone shares (drawer on the right), where they can be cancelled.
+The queue is kept in `var/queue.json`, so it survives a restart.
 There is no login: anyone who can open the local server can start runs, under your Jenkins name.
 
 ## The web page

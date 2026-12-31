@@ -193,8 +193,8 @@ function runForm(core, bench) {
     button.disabled = true;
     try {
       await post('api/launch', {preset: core, benchmarks: [bench], fields});
-      $('#run-result').textContent = `Queued on Regression${D.dry_run ? ' as a dry run' : ''}. It shows under History.`;
-      show(true);
+      $('#run-result').textContent = `Added to the queue${D.dry_run ? ' as a dry run' : ''}. Cancel it there before it starts.`;
+      showQueue();
     } catch (err) {
       $('#run-result').textContent = `Not launched: ${err.message}`;
       button.disabled = false;
@@ -270,7 +270,8 @@ function launchForm() {
     button.disabled = true;
     try {
       const out = await post('api/launch', {preset: form.get('preset'), benchmarks: form.getAll('bench'), fields});
-      $('#launched').textContent = `Queued${D.dry_run ? ' as a dry run' : ''}: ${out.launched.join(', ')}`;
+      $('#launched').textContent = `Added to the queue${D.dry_run ? ' as a dry run' : ''}: ${out.launched.join(', ')}`;
+      showQueue();
     } catch (err) {
       $('#launched').textContent = `Not launched: ${err.message}`;
       button.disabled = false;
@@ -278,6 +279,32 @@ function launchForm() {
   });
   $('#details').showModal();
 }
+// The run queue is shared by everyone, so ask the server for it often. A published copy has none.
+let queued = [], queueShape = '';
+async function showQueue() {
+  if (!current || current.static) return;
+  let items;
+  try { items = await getJSON('api/queue'); } catch { return; }
+  const started = queued.some(q => q.state !== 'failed' && !items.some(i => i.id === q.id));
+  queued = items;
+  $('#queue').hidden = false;
+  const shape = JSON.stringify(items.map(i => [i.id, i.state]));
+  if (shape !== queueShape) {  // rebuild only on a change, so a click on x is not lost
+    queueShape = shape;
+    $('#queue-list').innerHTML = items.map(i => `<li data-id="${i.id}"><span>${esc(i.title)}<small></small></span><button type="button" title="Cancel" aria-label="Cancel ${esc(i.title)}">✕</button></li>`).join('') || '<li class="sub">Empty</li>';
+  }
+  for (const i of items) $(`#queue-list [data-id="${i.id}"] small`).textContent = i.state === 'failed' ? `Not started: ${i.error}` : i.state === 'starting' || !i.wait ? 'Starting…' : `Starts in ${i.wait} s`;
+  if (started) show(true);  // a run left the queue: fetch its status
+}
+$('#queue-list').addEventListener('click', async e => {
+  const button = e.target.closest('button');
+  if (!button) return;
+  const id = button.parentElement.dataset.id;
+  queued = queued.filter(q => q.id !== id);  // cancelled, not started
+  await post('api/queue/cancel', {id}).catch(err => { $('#problems').textContent = err.message; });
+  showQueue();
+});
+setInterval(() => { if (!document.hidden) showQueue(); }, 1000);
 $('#snapshot').addEventListener('change', () => show());
 $('#refresh').addEventListener('click', refresh);
 $('#launch-open').addEventListener('click', launchForm);
@@ -286,3 +313,9 @@ snapshots().catch(() => {}).then(() => show());
 window.addEventListener('online', () => { fetched = 0; show(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) show(); });
 setInterval(() => { if (!document.hidden && !$('#details').open) show(); }, 60000);  // fetches only when the data is old
+let scrollEnd;
+window.addEventListener('scroll', () => {
+  document.documentElement.classList.add('scrolling');
+  clearTimeout(scrollEnd);
+  scrollEnd = setTimeout(() => document.documentElement.classList.remove('scrolling'), 800);
+});

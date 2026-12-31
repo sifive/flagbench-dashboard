@@ -40,13 +40,15 @@ def main():
         load_tree = lambda: presets.from_dir(args.presets_dir)
     else:
         load_tree = presets.Repo(args.state_dir / 'ham-ci', args.ham_ci_url, args.ham_ci_branch).load
-    app = App(ROOT, args.data_dir, store, syncer, load_tree, args.publish, args.max_age, args.dry_run)
+    app = App(ROOT, args.data_dir, store, syncer, load_tree, args.publish, args.max_age, args.dry_run,
+              args.state_dir / 'queue.json')
     if args.once:
         app.sync_once()
         print('\n'.join(app.problems) or 'synced without problems')
         return
     server = serve(app, args.host, args.port)
     threading.Thread(target=app.loop, daemon=True).start()
+    threading.Thread(target=app.queue.loop, daemon=True).start()
     print(f'FlagBench on http://{args.host}:{args.port}/', flush=True)
     if args.dry_run:
         print('Dry run: every run is started with DRY_RUN_PIPELINE=true', flush=True)

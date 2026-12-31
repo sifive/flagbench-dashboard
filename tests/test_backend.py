@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from backend import launch, presets, publish, rundir, view
+from backend.runqueue import RunQueue
 from backend.server import App, serve
 from backend.store import Store
 from backend.sync import Syncer
@@ -138,6 +139,22 @@ class FakeJenkins:
         self.sent.append(params)
         return 'https://j/queue/item/1/'
 
+class Queue(unittest.TestCase):
+    def test_oldest_first_and_a_cancelled_run_never_starts(self):
+        with tempfile.TemporaryDirectory() as d:
+            sent = []
+            queue = RunQueue(Path(d) / 'q.json', sent.append)
+            for name in ('a', 'b', 'c'):
+                queue.add(name, name)
+            self.assertGreater(queue.start_due(), 9)  # still inside the wait
+            second = queue.list()[1]['id']
+            self.assertTrue(queue.cancel(second))
+            self.assertFalse(queue.cancel(second))
+            queue = RunQueue(Path(d) / 'q.json', sent.append)  # as after a restart
+            queue.start_due(now=float('inf'))
+            self.assertEqual((sent, queue.list()), (['a', 'c'], []))
+
+
 class Publish(unittest.TestCase):
     def test_only_the_page_and_its_data_are_published(self):
         with tempfile.TemporaryDirectory() as d:
@@ -185,9 +202,12 @@ class Server(unittest.TestCase):
             self.assertEqual(status('/api/launch', body), 403)
             self.assertEqual(jenkins.sent, [])
             self.assertEqual(status('/api/launch', body, **mine), 200)
+            self.assertEqual(jenkins.sent, [])  # waiting in the queue
+            self.assertIsNone(app.queue.start_due(now=float('inf')))
             self.assertEqual(jenkins.sent, [{'PRESET': 'Lion-R2', 'BENCHMARK': 'geekbench5'}])
             app.dry_run = True
             self.assertEqual(status('/api/launch', body, **mine), 200)
+            app.queue.start_due(now=float('inf'))
             self.assertEqual(jenkins.sent[-1]['DRY_RUN_PIPELINE'], 'true')
             self.assertEqual([r['state'] for r in app.current()['runs']], ['running', 'running'])
             app.busy, app.synced_at = False, 0
