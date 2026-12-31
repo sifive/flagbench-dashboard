@@ -52,6 +52,16 @@ def find_core(run, build, cores):
     return found[0] if len(found) == 1 else 'unknown'
 
 
+def started_tests(tests):
+    """A build's tests in the order they run, without those an earlier failure kept from starting."""
+    failed = False
+    for t in tests:
+        if failed and all(j['state'] in ('running', 'noresult') for j in t['jobs']):
+            continue
+        failed = failed or t['state'] not in ('passed', 'running')
+        yield t
+
+
 def option_order(option):
     head, _, tail = option.rpartition('-')
     return (head, int(tail)) if tail.isdigit() else (option, 0)
@@ -137,7 +147,7 @@ def build_view(tree, runs, builds, launches, folder_of, since=0, until=None):
                 benchmarks.append(b['bench'])
             settings = cores.get(hw)
             modified = bool(settings) and (b['cpu'], b['hwdb']) != (settings['BQEK_TARGET_CPU'], settings['HWDB'])
-            for t in b['tests'] if counts else []:
+            for t in started_tests(b['tests']) if counts else []:
                 allowed = platforms.setdefault(hw, [])
                 if t['platform'] not in allowed:
                     allowed.append(t['platform'])

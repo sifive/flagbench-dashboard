@@ -67,6 +67,17 @@ class Status(unittest.TestCase):
             self.assertEqual(states, ['buildfailed', 'buildfailed'])
 
 
+class NeverStarted(unittest.TestCase):
+    def test_tests_after_a_failed_sysqemu_are_not_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            run = Path(d)
+            build = make_run(run)
+            write(run / f'slack/test_{build}_qmp-qemu-nbd_g.txt', 'x 2/0/2/0')
+            data = {**rundir.parse(run, True), 'id': 'r', 'web': 'w', 'imported': '', 'core': 'Lion-R2', 'running': True}
+            keys = view.build_view(TREE, [data], [], [], lambda b, names: '')['attempts']
+            self.assertEqual([k.rsplit('|', 1)[1] for k in keys], ['sysqemu'])
+
+
 class Sync(unittest.TestCase):
     def test_imported_run_is_read_before_and_after_the_move(self):
         with tempfile.TemporaryDirectory() as d:
