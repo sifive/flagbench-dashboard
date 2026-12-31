@@ -49,7 +49,9 @@ Jenkins login comes from pyjk and stays on the server.
 - Status is kept and served from cache. The local server syncs when you press refresh, or when someone
   opens the page and the data is over an hour old. Times are shown in the viewer's time zone.
 - The page shows the current status. "Showing" switches to a saved snapshot in `data/`.
-  One is saved a day after a clean sync, and "Save snapshot" adds one on demand.
+  One is saved every Monday 08:00 Taiwan time, and "Save snapshot" adds one on demand.
+  Each snapshot resets the status: the page shows only results since the latest one (History keeps every run).
+  The Overview says when a core's toolchain version or HWDB differs from the previous snapshot.
 - Status is kept in `var/flagbench.db`, so it outlives Jenkins's 30 days. Do not delete it casually.
 - Cores, their platforms and the benchmarks come from the preset files on the `--ham-ci-branch` branch.
 - `imports.json` lists runs made before `Regression`. They are read where they are, and still found

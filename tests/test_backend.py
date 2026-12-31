@@ -174,6 +174,30 @@ class Publish(unittest.TestCase):
             self.assertEqual((current['static'], current['launch']), (True, False))
 
 
+class Snapshots(unittest.TestCase):
+    def test_a_snapshot_resets_status_and_reports_version_changes(self):
+        def tree(version, hwdb):
+            return presets.tree({'default': {
+                'LINUX_TOOLCHAIN_DIR': f'/t/toolsuite-{version}-x', 'HWDB': f'https://a/{hwdb}.json',
+                'BQEK_TARGET_CPU': 'lion', 'BENCHMARK': ['spec2026/intrate']}, 'Lion-R2': {}})
+
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            make_run(d / 'nfs/x/Regression/2026-01-01_1')
+            store = Store(d / 'db')
+            syncer = Syncer(store, None, d / 'nfs', 'x/Regression', 'https://web', d / 'none.json')
+            syncer.sync()
+            app = App(d, d / 'data', store, syncer, lambda: None)
+            app.tree = tree('5.0.3', 'a')
+            self.assertTrue(app.current()['attempts'])
+            app.save_snapshot()
+            self.assertEqual((app.current()['attempts'], app.current()['changes']), ({}, []))
+            self.assertFalse(app.snapshot_due())
+            app.tree = tree('5.0.4', 'b')
+            self.assertEqual(app.current()['changes'],
+                             ['Lion R2 toolchain: 5.0.3 → 5.0.4', 'Lion R2 HWDB: a.json → b.json'])
+
+
 class Server(unittest.TestCase):
     def test_launch_and_files_stay_inside_the_app(self):
         with tempfile.TemporaryDirectory() as d:

@@ -21,6 +21,27 @@ def core_platforms(settings):
     return ['sysqemu'] + [p for p, key in (('fpga', 'FPGA'), ('bigsky', 'BIGSKY')) if settings.get(key)]
 
 
+def core_versions(cores):
+    """The toolchain version and HWDB each core is set to in the presets."""
+    out = {}
+    for name, settings in cores.items():
+        found = re.search(r'toolsuite-(\d[\d.]*)-', settings.get('LINUX_TOOLCHAIN_DIR') or '')
+        out[name] = {'toolchain': found[1] if found else 'custom',
+                     'hwdb': (settings.get('HWDB') or '').rsplit('/', 1)[-1]}
+    return out
+
+
+def version_changes(old, new):
+    """What differs between two core_versions, as lines for the page. Nothing to say without an old one."""
+    out = []
+    for key, label in (('toolchain', 'toolchain'), ('hwdb', 'HWDB')):
+        for name, now in new.items():
+            before = (old or {}).get(name)
+            if before and before[key] != now[key]:
+                out.append(f"{name.replace('-', ' ')} {label}: {before[key] or 'none'} → {now[key] or 'none'}")
+    return out
+
+
 def find_core(run, build, cores):
     for name in (run['core'], run['preset']):
         if name in cores:
@@ -98,13 +119,15 @@ def requested_options(params, cores):
     return value('BQEK_CUSTOM_TARGET_OPTION') if kind == 'custom' else kind
 
 
-def build_view(tree, runs, builds, launches, folder_of):
+def build_view(tree, runs, builds, launches, folder_of, since=0, until=None):
+    """Only results after `since` (the previous snapshot), or of runs still going, count towards status."""
     cores = tree['cores']
     platforms = {name: core_platforms(settings) for name, settings in cores.items()}
     benchmarks, options, compilers, attempts, run_list = list(tree['benchmarks']), set(), set(), {}, []
     for run in runs:
         stamp = datetime.fromtimestamp(run['mtime'])
         hw_seen = set()
+        counts = (int(run['mtime']) > since or run.get('running')) and (until is None or int(run['mtime']) <= until)
         for b in run['builds']:
             hw = find_core(run, b, cores)
             hw_seen.add(hw)
@@ -114,7 +137,7 @@ def build_view(tree, runs, builds, launches, folder_of):
                 benchmarks.append(b['bench'])
             settings = cores.get(hw)
             modified = bool(settings) and (b['cpu'], b['hwdb']) != (settings['BQEK_TARGET_CPU'], settings['HWDB'])
-            for t in b['tests']:
+            for t in b['tests'] if counts else []:
                 allowed = platforms.setdefault(hw, [])
                 if t['platform'] not in allowed:
                     allowed.append(t['platform'])
@@ -163,4 +186,5 @@ def build_view(tree, runs, builds, launches, folder_of):
             'hardware': hardware, 'platforms': platforms, 'tree': launch_tree(tree),
             'cores': list(cores), 'benchmarks': benchmarks,
             'options': sorted(options, key=option_order) or ['O3'], 'compilers': sorted(compilers) or ['clang'],
-            'attempts': attempts, 'runs': sorted(run_list, key=lambda r: r['sort'], reverse=True)}
+            'attempts': attempts, 'since': since, 'versions': core_versions(cores),
+            'runs': sorted((r for r in run_list if until is None or int(r['sort']) <= until), key=lambda r: r['sort'], reverse=True)}

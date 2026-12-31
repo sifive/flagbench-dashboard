@@ -18,6 +18,17 @@ SNAPSHOT = re.compile(r'flagbench-\d{4}-\d\d-\d\d_\d{6}\.json')
 
 
 ACTIVE_AGE = 60  # seconds
+WEEK = 7 * 86400
+
+
+def week_start():
+    """The last Monday 08:00 in Taiwan (UTC+8), which is Monday 00:00 UTC."""
+    monday = 4 * 86400  # 1970-01-05
+    return int(time.time() - (time.time() - monday) % WEEK)
+
+
+def snapshot_time(name):
+    return int(datetime.strptime(name[10:-5], '%Y-%m-%d_%H%M%S').timestamp())
 
 
 class App:
@@ -45,9 +56,8 @@ class App:
             problems += self.syncer.sync()
             self.problems, self.synced_at = warnings + problems, int(time.time())
             self.store.put('meta', 'synced_at', self.synced_at)
-            today = f'flagbench-{datetime.now():%Y-%m-%d}_'
-            if not problems and self.store.all('run') and not any(n.startswith(today) for n in self.snapshots()):
-                self.save_snapshot()  # one automatic snapshot a day, only when the runs were read cleanly
+            if not problems and self.store.all('run') and self.snapshot_due():
+                self.save_snapshot(week_start())  # weekly, only when the runs were read cleanly
             if self.publish_dir:
                 try:
                     publish.publish(self, self.publish_dir)
@@ -65,10 +75,12 @@ class App:
 
     def loop(self):
         """Sync when asked. A published copy cannot ask, so with publishing also sync when it gets old."""
-        if self.publish_dir or self.stale() or 'choices' not in self.tree:  # or cached by an older version
+        if self.publish_dir or self.stale() or self.snapshot_due() or 'choices' not in self.tree:  # or cached by an older version
             self.request_sync()
         while True:
-            timeout = max(1, self.synced_at + self.max_age - time.time()) if self.publish_dir else None
+            timeout = week_start() + WEEK + 1 - time.time()  # wake for the weekly snapshot
+            if self.publish_dir:
+                timeout = max(1, min(timeout, self.synced_at + self.max_age - time.time()))
             self.wake.wait(timeout)
             self.wake.clear()
             self.busy = True
@@ -78,9 +90,17 @@ class App:
                 self.problems, self.synced_at = [f'Sync: {type(e).__name__}: {e}'], int(time.time())
             self.busy = self.wake.is_set()
 
-    def current(self):
+    def view(self, launches, until=None):
+        """The status since the latest snapshot, and what changed in the presets since then."""
+        names = self.snapshots()
+        previous = json.loads((self.data_dir / names[0]).read_text()) if names else {}
         data = view.build_view(self.tree, self.store.all('run').values(), self.store.all('build').values(),
-                               self.store.all('launch').values(), self.syncer._folder_of)
+                               launches, self.syncer._folder_of, snapshot_time(names[0]) if names else 0, until)
+        data['changes'] = view.version_changes(previous.get('versions'), data['versions'])
+        return data
+
+    def current(self):
+        data = self.view(self.store.all('launch').values())
         data.update(synced_at=self.synced_at, syncing=self.busy, problems=self.problems,
                     launch=bool(self.syncer.jenkins), dry_run=self.dry_run)
         return data
@@ -91,14 +111,18 @@ class App:
 
     def snapshot_list(self):
         # File names carry this machine's local time; send the instant so the browser can show its own.
-        return [{'name': n, 'at': int(datetime.strptime(n[10:-5], '%Y-%m-%d_%H%M%S').timestamp())}
-                for n in self.snapshots()]
+        return [{'name': n, 'at': snapshot_time(n)} for n in self.snapshots()]
 
-    def save_snapshot(self):
+    def snapshot_due(self):
+        names = self.snapshots()
+        return not names or snapshot_time(names[0]) < week_start()
+
+    def save_snapshot(self, at=None):
+        """Keep the status as of `at` (default now); the current status starts again from there."""
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        name = f'flagbench-{datetime.now():%Y-%m-%d_%H%M%S}.json'
-        data = view.build_view(self.tree, self.store.all('run').values(), self.store.all('build').values(),
-                               [], self.syncer._folder_of)
+        at = at or int(time.time())
+        name = f'flagbench-{datetime.fromtimestamp(at):%Y-%m-%d_%H%M%S}.json'
+        data = self.view([], at)
         tmp = self.data_dir / (name + '.tmp')
         tmp.write_text(json.dumps(data))
         tmp.replace(self.data_dir / name)

@@ -123,6 +123,13 @@ function board(list) {
     return `<h2>${esc(title)}</h2>${grids}${untouched.length ? `<p class="sub">Not run: ${untouched.map(b => `<button class="link" data-bench="${esc(b)}">${esc(b)}</button>`).join(', ')}</p>` : ''}`;
   }).join('') + '<p class="sub">• a newer attempt has no result yet</p>';
 }
+// The head of the overview: what changed since the previous snapshot, and the toolchain version.
+function versions() {
+  // Snapshots saved before versions were recorded only know it from their results.
+  const all = [...new Set(D.versions ? Object.values(D.versions).map(v => v.toolchain) : tests.filter(t => t.best).map(t => t.best.toolchain))].sort();
+  return (D.changes?.length ? `<p>Changed since the previous snapshot: ${esc(D.changes.join('; '))}</p>` : '') +
+    (all.length ? `<p class="sub">Toolchain SiFive ${esc(all.join(', '))}</p>` : '');
+}
 function details(key) {
   const t = tests.find(x => x.key === key);
   $('#details').innerHTML = `<form method="dialog"><h2>${esc(testName(t))}</h2><button class="button">Close</button></form>` + t.tries.map(a =>
@@ -146,7 +153,7 @@ const short = t => t.split('-')[0];
 // The newest run of this core, benchmark and toolchain.
 function nodeStatus(core, bench) {
   const has = (list, v) => String(list || '').split(', ').includes(v);
-  const r = (D.runs || []).find(x => has(x.core, core) && has(x.bench, bench) && has(x.toolchain, short(picked())));
+  const r = (D.runs || []).find(x => (x.state === 'running' || x.sort > (D.since || 0)) && has(x.core, core) && has(x.bench, bench) && has(x.toolchain, short(picked())));
   if (!r) return `<span class="sub">${STATUS.notrun}</span>`;
   const text = r.id === 'queued' ? '… Queued' : STATUS[r.state];
   return `<span class="tag ${r.state}">${text}</span> <span class="sub">${r.comment.startsWith('dry run') ? 'dry run, ' : ''}${when(r.sort)}</span> ${link(r.top, 'Jenkins')}`;
@@ -154,7 +161,7 @@ function nodeStatus(core, bench) {
 function treeView() {
   if (!D.tree?.length) return '<p class="sub">No presets to show. Press refresh on the live page.</p>';
   const pick = `<div class="side" role="group" aria-label="Toolchain">Toolchain ${D.tree[0].choices.BQEK_TARGET_TOOLCHAIN.map(t => `<button class="button${t === picked() ? ' on' : ''}" aria-pressed="${t === picked()}" data-toolchain="${esc(t)}">${esc(short(t))}</button>`).join('')}</div>`;
-  return pick + D.tree.map(n => `<div class="tree"><span class="node root">${esc(coreName(n.core))}</span>
+  return pick + D.tree.map(n => `<div class="tree"><span class="node root">${esc(coreName(n.core))}</span>${n.defaults.HWDB ? ` <span class="sub">(${esc(n.defaults.HWDB.split('/').pop())})</span>` : ''}
     <ul>${n.benchmarks.map(b => `<li><button class="node button" data-core="${esc(n.core)}" data-run="${esc(b)}">${esc(benchName(b))}</button> ${nodeStatus(n.core, b)}</li>`).join('')}</ul></div>`).join('');
 }
 function runForm(core, bench) {
@@ -218,7 +225,7 @@ function draw() {
   $('#launch-open').hidden = !(live && D.launch);
   $('#problems').textContent = live ? (D.problems || []).join(' · ') : '';
   document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.hash === tab));
-  $('#view').innerHTML = tab === '#failing' ? failingTable(list.filter(t => on('#status', t.state))) : tab === '#history' ? runsTable() : tab === '#tree' ? treeView() : board(list);
+  $('#view').innerHTML = tab === '#failing' ? failingTable(list.filter(t => on('#status', t.state))) : tab === '#history' ? runsTable() : tab === '#tree' ? treeView() : versions() + board(list);
 }
 
 ['#hw', '#status'].forEach(id => $(id).addEventListener('change', draw));
@@ -308,7 +315,7 @@ setInterval(() => { if (!document.hidden) showQueue(); }, 1000);
 $('#snapshot').addEventListener('change', () => show());
 $('#refresh').addEventListener('click', refresh);
 $('#launch-open').addEventListener('click', launchForm);
-$('#save').addEventListener('click', () => post('api/snapshot', {}).then(snapshots).catch(e => { $('#problems').textContent = e.message; }));
+$('#save').addEventListener('click', () => post('api/snapshot', {}).then(() => show(true)).catch(e => { $('#problems').textContent = e.message; }));
 snapshots().catch(() => {}).then(() => show());
 window.addEventListener('online', () => { fetched = 0; show(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) show(); });
