@@ -180,7 +180,7 @@ function runForm(core, bench) {
     ${select('QEMU', 'sysqemu')}${n.platforms.includes('bigsky') ? select('BIGSKY', 'BigSky') : ''}${n.platforms.includes('fpga') ? select('FPGA', 'FPGA') + select('FPGA_PARALLEL_TESTS', 'FPGA tests in parallel') : ''}
     ${text('EXEC_TIMEOUT', 'Timeout (s)')}${text('BQEK_BRANCH', 'BQEK branch')}${text('BQEK_EXTRA_OPTION', 'Extra compiler options')}${text('HWDB', 'HWDB')}${text('COMMENT', 'Comment')}
     <p id="run-result" role="status">${why || (D.dry_run ? DRY_RUN : '')}</p>
-    <div class="actions"><button type="button" class="button" data-close>Cancel</button><button class="button" id="confirm"${why ? ' disabled' : ''}>Confirm</button></div></form>`;
+    <div class="actions"><button class="button" id="confirm"${why ? ' disabled' : ''}>Confirm</button></div></form>`;
   // The comment describes the run and follows the platform fields, until it is typed over.
   const els = $('#run-form').elements;
   let typed = false;
@@ -200,7 +200,7 @@ function runForm(core, bench) {
     button.disabled = true;
     try {
       await post('api/launch', {preset: core, benchmarks: [bench], fields});
-      $('#run-result').textContent = `Added to the queue${D.dry_run ? ' as a dry run' : ''}. Cancel it there before it starts.`;
+      if (e.target.isConnected) $('#run').close();  // not a menu opened meanwhile
       showQueue();
     } catch (err) {
       $('#run-result').textContent = `Not launched: ${err.message}`;
@@ -232,11 +232,14 @@ function draw() {
 $('#clear').addEventListener('click', () => { benchmark = $('#hw').value = $('#status').value = ''; draw(); });
 window.addEventListener('hashchange', draw);
 document.addEventListener('click', e => {
-  const el = e.target.closest('a,[data-k],[data-status],[data-hw],[data-bench],[data-core],[data-toolchain],[data-close]');
+  const el = e.target.closest('a,[data-k],[data-status],[data-hw],[data-bench],[data-core],[data-toolchain]');
+  if (e.target === $('#run')) {  // the menu itself or its backdrop
+    const box = e.target.getBoundingClientRect();
+    if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) e.target.close();
+  }
   if (!el && e.target === $('#details') && e.clientX < e.target.getBoundingClientRect().left) e.target.close();  // click beside the panel
   if (!el || el.matches('a')) return;
   const {k, status, hw, bench, core, run} = el.dataset;
-  if (el.dataset.close !== undefined) return $('#run').close();
   if (run) return runForm(core, run);
   if (el.dataset.toolchain) toolchain = el.dataset.toolchain;
   if (k) return details(k);
